@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "deny": ["Read(**/raptor.toml)"]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [{ "type": "command", "command": "cd \"$CLAUDE_PROJECT_DIR\" && cargo fmt --all 2>/dev/null || true" }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lint-on-stop.sh", "timeout": 900, "statusMessage": "Linting before finishing" }]
+      }
+    ]
+  }
+}
