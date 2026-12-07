@@ -37,6 +37,35 @@ run = [
   { task = "test" },
 ]
 
+[tasks.test-pg]
+description = "raptor's tests against a throwaway postgres:16 container (needs Docker)"
+run = """
+set -e
+docker rm -f raptor-test-pg >/dev/null 2>&1 || true
+docker run -d --rm --name raptor-test-pg -p 54329:5432 \
+  -e POSTGRES_USER=raptor -e POSTGRES_PASSWORD=raptor -e POSTGRES_DB=raptor postgres:16 >/dev/null
+trap 'docker rm -f raptor-test-pg >/dev/null' EXIT
+# TCP, not the socket: the image's init server listens on the socket only, then restarts
+for _ in $(seq 60); do docker exec raptor-test-pg pg_isready -h 127.0.0.1 -U raptor -q && break; sleep 1; done
+docker exec raptor-test-pg pg_isready -h 127.0.0.1 -U raptor -q
+TEST_DATABASE_URL=postgres://raptor:raptor@localhost:54329/raptor cargo nextest run -p raptor
+"""
+
+[tasks.test-s3]
+description = "raptor's tests against a throwaway RustFS bucket, including storage_s3 (needs Docker)"
+run = """
+set -e
+docker rm -f raptor-test-s3 >/dev/null 2>&1 || true
+# keep in step with the test-s3 job in .github/workflows/ci.yml
+docker run -d --rm --name raptor-test-s3 -p 59000:9000 \
+  -e RUSTFS_ACCESS_KEY=testkey -e RUSTFS_SECRET_KEY=testsecret -e RUSTFS_ADDRESS=":9000" \
+  rustfs/rustfs:1.0.7 /data >/dev/null
+trap 'docker rm -f raptor-test-s3 >/dev/null' EXIT
+for _ in $(seq 60); do curl -sf http://localhost:59000/health >/dev/null && break; sleep 1; done
+curl -sf --aws-sigv4 aws:amz:us-east-1:s3 -u testkey:testsecret -X PUT http://localhost:59000/raptor-test
+TEST_S3_ENDPOINT=http://localhost:59000 cargo nextest run -p raptor --run-ignored all
+"""
+
 [tasks.ui]
 description = "Release build of the web console bundle that embed-ui embeds"
 # dx never prunes superseded hashed assets and embed-ui embeds the whole
