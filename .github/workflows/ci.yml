@@ -129,7 +129,8 @@ jobs:
   # switches every test's ArtifactStore to the bucket (see tests/common), and
   # tests/it/storage_s3.rs adds multipart, cross-part ranges and backfill.
   # RustFS runs from a step, not a `services:` entry, because the image needs
-  # its data directory passed as an argument.
+  # its data directory passed as an argument. The tag is pinned so an image
+  # release can't break CI on its own; bump it with mise.toml's test-s3 task.
   test-s3:
     runs-on: ubuntu-latest
     steps:
@@ -144,7 +145,7 @@ jobs:
           docker run -d --name rustfs -p 9000:9000 \
             -e RUSTFS_ACCESS_KEY=raptor-ci -e RUSTFS_SECRET_KEY=raptor-ci-secret \
             -e RUSTFS_ADDRESS=":9000" \
-            rustfs/rustfs:latest /data
+            rustfs/rustfs:1.0.7 /data
           for _ in $(seq 60); do
             curl -sf http://localhost:9000/health >/dev/null && break
             sleep 1
