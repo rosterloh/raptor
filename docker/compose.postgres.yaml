@@ -1,0 +1,29 @@
+# Overlay: Postgres instead of SQLite. Needs POSTGRES_PASSWORD in .env
+# (URL-safe characters only: it goes into the connection URL as-is).
+
+services:
+  raptor:
+    environment:
+      RAPTOR_DATABASE_URL: postgres://raptor:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres/raptor
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: raptor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: raptor
+    volumes:
+      # Postgres 18+ keeps PGDATA in a versioned subdirectory of this path.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "raptor", "-d", "raptor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres-data:
