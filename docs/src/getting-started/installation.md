@@ -1,7 +1,7 @@
 # Installation
 
-raptor is a single binary. You can build it from source or install the Debian
-package.
+raptor is a single binary. You can build it from source, install the Debian
+package, or run it with [Docker Compose](../guides/docker.md).
 
 ## Debian / Ubuntu package
 

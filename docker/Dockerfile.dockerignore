@@ -1,0 +1,8 @@
+target
+docs/book
+artifacts
+*.db
+raptor.toml
+docker/.env
+docker/raptor.env
+.git

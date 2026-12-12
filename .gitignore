@@ -8,3 +8,7 @@ raptor.toml
 
 # mdbook build output
 /docs/book/
+
+# docker compose secrets (docker/*.example are the templates)
+docker/.env
+docker/raptor.env

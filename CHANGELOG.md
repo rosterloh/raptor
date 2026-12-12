@@ -22,6 +22,8 @@ decisions.
   the console, `raptorctl action status` and the TUI (#216)
 - `externalRef` on `POST /rest/v1/targets/{cid}/assignedDS`, stored on the
   action and filterable with `q=externalRef==` (#212)
+- `docker/`: a Dockerfile and Compose files for raptor on its own, with
+  optional Postgres and RustFS overlays
 
 ### Fixed
 

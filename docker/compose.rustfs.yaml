@@ -1,0 +1,50 @@
+# Overlay: artifact blobs in a RustFS (S3-compatible) bucket instead of the
+# raptor volume. Needs RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY in .env.
+# Moving an existing fs store? Run `raptor storage-backfill` first.
+
+services:
+  raptor:
+    environment:
+      RAPTOR_STORAGE__BACKEND: s3
+      RAPTOR_STORAGE__S3__ENDPOINT: http://rustfs:9000
+      RAPTOR_STORAGE__S3__BUCKET: ${RUSTFS_BUCKET:-raptor}
+      RAPTOR_STORAGE__S3__ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY in .env}
+      RAPTOR_STORAGE__S3__SECRET_KEY: ${RUSTFS_SECRET_KEY:?set RUSTFS_SECRET_KEY in .env}
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set RUSTFS_SECRET_KEY in .env}
+      RUSTFS_ADDRESS: ":9000"
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # raptor checks the bucket at startup but never creates it.
+  rustfs-init:
+    image: amazon/aws-cli:2.43.4
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set RUSTFS_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set RUSTFS_SECRET_KEY in .env}
+      AWS_DEFAULT_REGION: us-east-1
+      BUCKET: ${RUSTFS_BUCKET:-raptor}
+    entrypoint: ["bash", "-c"]
+    command:
+      - >-
+        aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$BUCKET" 2>/dev/null
+        || aws --endpoint-url http://rustfs:9000 s3 mb "s3://$$BUCKET"
+
+volumes:
+  rustfs-data:
