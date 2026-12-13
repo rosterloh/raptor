@@ -16,7 +16,7 @@ environment variable; nested tables use a `__` separator (e.g.
 | `url` | string | *(unset)* | external base URL for `_links`; derived from the `Host` header when unset |
 | `rollout_eval_interval_secs` | integer | `5` | how often the background evaluator / auto-assign sweep runs |
 | `rollout_approval_enabled` | bool | `false` | gate new rollouts behind an operator approval (`waiting_for_approval`); reported as hawkBit's `rollout.approval.enabled` |
-| `tenant` | string | `DEFAULT` | tenant name this instance answers to on the DDI `/{tenant}/...` path segment (matched case-insensitively); any other segment gets `404` |
+| `tenant` | string | `DEFAULT` | tenant name this instance answers to on the DDI `/{tenant}/controller/...` and Management API `/{tenant}/rest/...` path segment (matched case-insensitively); any other segment gets `404` |
 
 ## `[quota]` — per-entity growth caps
 

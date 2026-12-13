@@ -6,6 +6,11 @@ and `q=<FIQL>`, and return the hawkBit paged envelope `{content, total, size}`.
 
 Base URL examples assume `localhost:8088`.
 
+As in hawkBit 1.2.1, every endpoint is also served under `/{tenant}/rest/v1`,
+where `{tenant}` is the [`tenant`](configuration.md) config key, matched
+case-insensitively; any other tenant segment gets `404`. A response to such a
+request keeps the prefix in its `_links`, in the configured spelling.
+
 Handlers live under `raptor/src/api/mgmt/`, one module per resource family,
 each exposing a `routes()` that `mod.rs` merges — e.g. target endpoints in
 `targets.rs`, distribution-set/software-module/target *type* endpoints in

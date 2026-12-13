@@ -22,6 +22,8 @@ decisions.
   the console, `raptorctl action status` and the TUI (#216)
 - `externalRef` on `POST /rest/v1/targets/{cid}/assignedDS`, stored on the
   action and filterable with `q=externalRef==` (#212)
+- Management API also served under `/{tenant}/rest/v1/...`, as in hawkBit
+  1.2.1; `_links` keep the tenant prefix (#243)
 
 ### Fixed
 

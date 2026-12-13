@@ -2,6 +2,7 @@
 //! mandatory/optional software-module-type membership sub-resources.
 
 use super::software_module_types::sm_type_json;
+use crate::api::mgmt::TenantPrefix;
 use crate::api::paging::{ListParams, Paged, page};
 use crate::entity::{
     distribution_set, distribution_set_type, ds_type_module, software_module_type,
@@ -18,8 +19,8 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
-pub(super) fn ds_type_json(t: &distribution_set_type::Model) -> Value {
-    let base = format!("/rest/v1/distributionsettypes/{}", t.id);
+pub(super) fn ds_type_json(t: &distribution_set_type::Model, prefix: &str) -> Value {
+    let base = format!("{prefix}/rest/v1/distributionsettypes/{}", t.id);
     json!({
         "id": t.id,
         "key": t.key,
@@ -36,24 +37,26 @@ pub(super) fn ds_type_json(t: &distribution_set_type::Model) -> Value {
 
 pub async fn ds_types(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<Value>>, AppError> {
     let (rows, total) = page(&st.db, distribution_set_type::Entity::find(), &p).await?;
     Ok(Json(Paged::new(
-        rows.iter().map(ds_type_json).collect(),
+        rows.iter().map(|t| ds_type_json(t, &prefix)).collect(),
         total,
     )))
 }
 
 pub async fn ds_type(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, AppError> {
     let t = distribution_set_type::Entity::find_by_id(id)
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("distribution set type"))?;
-    Ok(Json(ds_type_json(&t)))
+    Ok(Json(ds_type_json(&t, &prefix)))
 }
 
 /// Verify every referenced module type exists, returning 400 otherwise.
@@ -71,6 +74,7 @@ async fn check_module_types(st: &AppState, refs: &[TypeRef]) -> Result<(), AppEr
 
 pub async fn ds_type_create(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Json(body): Json<Vec<DsTypeCreate>>,
 ) -> Result<(StatusCode, Json<Vec<Value>>), AppError> {
     // Validate first so a bad item doesn't leave a partial write.
@@ -110,13 +114,14 @@ pub async fn ds_type_create(
                 .await?;
             }
         }
-        out.push(ds_type_json(&t));
+        out.push(ds_type_json(&t, &prefix));
     }
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 pub async fn ds_type_update(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
     Json(u): Json<DsTypeUpdate>,
 ) -> Result<Json<Value>, AppError> {
@@ -129,7 +134,7 @@ pub async fn ds_type_update(
         am.description = Set(Some(d));
     }
     let t = am.update(&st.db).await?;
-    Ok(Json(ds_type_json(&t)))
+    Ok(Json(ds_type_json(&t, &prefix)))
 }
 
 pub async fn ds_type_delete(
@@ -165,6 +170,7 @@ async fn ds_type_module_list(
     st: &AppState,
     ds_type_id: i64,
     mandatory: bool,
+    prefix: &str,
 ) -> Result<Json<Paged<Value>>, AppError> {
     distribution_set_type::Entity::find_by_id(ds_type_id)
         .one(&st.db)
@@ -182,23 +188,25 @@ async fn ds_type_module_list(
         .await?;
     let total = types.len() as u64;
     Ok(Json(Paged::new(
-        types.iter().map(sm_type_json).collect(),
+        types.iter().map(|t| sm_type_json(t, prefix)).collect(),
         total,
     )))
 }
 
 pub async fn ds_type_mandatory(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<Paged<Value>>, AppError> {
-    ds_type_module_list(&st, id, true).await
+    ds_type_module_list(&st, id, true, &prefix).await
 }
 
 pub async fn ds_type_optional(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<Paged<Value>>, AppError> {
-    ds_type_module_list(&st, id, false).await
+    ds_type_module_list(&st, id, false, &prefix).await
 }
 
 async fn ds_type_add_module(

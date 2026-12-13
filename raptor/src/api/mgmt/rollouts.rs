@@ -2,17 +2,17 @@
 //! start/pause/resume, plus the read-only deployment-group and per-group
 //! target listings.
 
+use super::MgmtBase;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
 use crate::domain::rollout::{ApprovalDecision, rollout_group_rest, rollout_rest};
 use crate::entity::{rollout, rollout_group, rollout_target_group};
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::base_url;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{RolloutCreate, RolloutGroupRest, RolloutRest};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -65,20 +65,18 @@ async fn one_rest(st: &AppState, r: &rollout::Model, base: &str) -> Result<Rollo
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Json(body): Json<RolloutCreate>,
 ) -> Result<(StatusCode, Json<RolloutRest>), AppError> {
     let r = crate::domain::rollout::create_rollout(&st, &body).await?;
-    let base = base_url(&st.cfg, &headers);
     Ok((StatusCode::CREATED, Json(one_rest(&st, &r, &base).await?)))
 }
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<RolloutRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut sel = rollout::Entity::find();
     if let Some(q) = &p.q {
         let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
@@ -97,11 +95,10 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<RolloutRest>, AppError> {
     let r = find_rollout(&st, id).await?;
-    let base = base_url(&st.cfg, &headers);
     Ok(Json(one_rest(&st, &r, &base).await?))
 }
 
@@ -166,34 +163,31 @@ pub async fn deny(
 
 pub async fn start(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<RolloutRest>, AppError> {
     let r = find_rollout(&st, id).await?;
     let r = crate::domain::rollout::start_rollout(&st, r).await?;
-    let base = base_url(&st.cfg, &headers);
     Ok(Json(one_rest(&st, &r, &base).await?))
 }
 
 pub async fn pause(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<RolloutRest>, AppError> {
     let r = find_rollout(&st, id).await?;
     let r = crate::domain::rollout::pause_rollout(&st, r).await?;
-    let base = base_url(&st.cfg, &headers);
     Ok(Json(one_rest(&st, &r, &base).await?))
 }
 
 pub async fn resume(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<RolloutRest>, AppError> {
     let r = find_rollout(&st, id).await?;
     let r = crate::domain::rollout::resume_rollout(&st, r).await?;
-    let base = base_url(&st.cfg, &headers);
     Ok(Json(one_rest(&st, &r, &base).await?))
 }
 
@@ -202,23 +196,21 @@ pub async fn resume(
 /// rollout in `stopping`, or already in `stopped` when nothing was in flight.
 pub async fn stop(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<RolloutRest>, AppError> {
     let r = find_rollout(&st, id).await?;
     let r = crate::domain::rollout::stop_rollout(&st, r).await?;
-    let base = base_url(&st.cfg, &headers);
     Ok(Json(one_rest(&st, &r, &base).await?))
 }
 
 pub async fn groups(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<RolloutGroupRest>>, AppError> {
     let r = find_rollout(&st, id).await?;
-    let base = base_url(&st.cfg, &headers);
     let sel = rollout_group::Entity::find()
         .filter(rollout_group::Column::RolloutId.eq(r.id))
         .order_by_asc(rollout_group::Column::OrderIndex);
@@ -241,7 +233,7 @@ pub async fn groups(
 
 pub async fn group_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path((id, gid)): Path<(i64, i64)>,
 ) -> Result<Json<RolloutGroupRest>, AppError> {
     let r = find_rollout(&st, id).await?;
@@ -255,12 +247,7 @@ pub async fn group_one(
         .get(&g.id)
         .copied()
         .unwrap_or_default();
-    Ok(Json(rollout_group_rest(
-        &g,
-        r.id,
-        counts,
-        &base_url(&st.cfg, &headers),
-    )))
+    Ok(Json(rollout_group_rest(&g, r.id, counts, &base)))
 }
 
 pub async fn group_targets(
