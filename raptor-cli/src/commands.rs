@@ -157,7 +157,10 @@ pub async fn target(c: &Client, cmd: TargetCmd, json: bool) -> Result<()> {
                     vec![
                         t.controller_id.clone(),
                         t.name.clone(),
-                        t.update_status.clone(),
+                        match &t.version_mismatch {
+                            Some(m) => format!("{} ≠ reports {}", t.update_status, m.reported),
+                            None => t.update_status.clone(),
+                        },
                         t.assigned_ds
                             .as_ref()
                             .map(|d| format!("{}:{}", d.name, d.version))
@@ -203,6 +206,12 @@ pub async fn target(c: &Client, cmd: TargetCmd, json: bool) -> Result<()> {
                     .map(|d| format!("{}:{}", d.name, d.version))
                     .unwrap_or_else(|| "-".into())
             );
+            if let Some(m) = &t.version_mismatch {
+                println!(
+                    "version       ≠ reports {}, installed set is {}",
+                    m.reported, m.expected
+                );
+            }
             println!(
                 "tags          {}",
                 if t.tags.is_empty() {

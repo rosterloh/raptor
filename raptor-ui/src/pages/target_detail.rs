@@ -116,6 +116,9 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                             span { class: "text-foreground", "{t.controller_id}" }
                             "·"
                             StatusBadge { status: t.update_status.clone() }
+                            if let Some(m) = t.version_mismatch.clone() {
+                                VersionMismatchBadge { m }
+                            }
                             "·"
                             AutoConfirmBadge { state: auto_confirm.read_unchecked().clone() }
                         }

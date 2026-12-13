@@ -73,6 +73,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if cfg.retention.keep_releases == Some(0) {
                 return Err("[retention] keep_releases must be at least 1".into());
             }
+            if cfg
+                .ddi
+                .version_attribute
+                .as_deref()
+                .is_some_and(|k| k.trim().is_empty())
+            {
+                return Err("[ddi] version_attribute must not be blank; omit it to turn the cross-check off".into());
+            }
             let (telemetry, metrics) = raptor::telemetry::init(cfg.otel.as_ref())?;
             if let Some(u) = &cfg.ddi.artifact_http_url
                 && !u.starts_with("http://")

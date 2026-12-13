@@ -24,6 +24,7 @@
 - [Target Filters & Auto-Assignment](./guides/target-filters.md)
 - [Tags](./guides/tags.md)
 - [Confirmation Flow](./guides/confirmation-flow.md)
+- [Reporting Success After Boot](./guides/reporting-success.md)
 - [Filtering with FIQL](./guides/fiql.md)
 - [Authentication](./guides/authentication.md)
 - [CLI & TUI (raptorctl)](./guides/cli.md)

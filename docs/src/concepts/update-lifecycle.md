@@ -31,6 +31,9 @@ assignedDS  ──────────▶  Action(running), target=pending
 5. **Complete.** On `closed`/`success` the Action becomes `finished`, the target
    becomes `in_sync`, and `installedBase` reflects the deployment. On
    `closed`/`failure` the Action becomes `error` and the target becomes `error`.
+   raptor does not check that the new image booted, so a client should send
+   `success` only after a good boot into it
+   ([Reporting Success After Boot](../guides/reporting-success.md)).
 
 ## Feedback vocabulary
 

@@ -176,6 +176,13 @@ their targets by deployment outcome:
 A rollout's counts are the sum of its groups'. The web console renders both as
 progress bars — see the [Web Console guide](web-console.md).
 
+With [`[ddi] version_attribute`](../reference/configuration.md#ddi--device-facing-api)
+set, a finished target whose reported version differs from the rollout's set
+counts toward neither the success nor the error threshold, so its group
+waits until the device reports the new version. It still shows as `finished`
+in these counts. See
+[Checking the running version](reporting-success.md#checking-the-running-version).
+
 ## Evaluator cadence
 
 The background evaluator runs every `rollout_eval_interval_secs` seconds

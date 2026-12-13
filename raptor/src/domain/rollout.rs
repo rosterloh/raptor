@@ -17,7 +17,7 @@ use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn parse_percent(expr: &str) -> Result<i64, AppError> {
     expr.parse::<i64>()
@@ -617,10 +617,15 @@ async fn evaluate_rollout(st: &AppState, r: &rollout::Model) -> Result<(), AppEr
     } else {
         actions.len().max(1) as i64
     };
-    // A downloadonly action's terminal success is `downloaded`.
+    let unconfirmed = unconfirmed_targets(st, &actions).await?;
+    // A downloadonly action's terminal success is `downloaded`. A finished
+    // action whose device reports another version counts as neither success
+    // nor error: the device may not have rebooted yet, or may have fallen
+    // back to its old slot, so the group waits.
     let success = actions
         .iter()
         .filter(|a| matches!(a.status.as_str(), "finished" | "downloaded"))
+        .filter(|a| !(a.status == "finished" && unconfirmed.contains(&a.target_id)))
         .count() as i64;
     let error = actions
         .iter()
@@ -688,6 +693,38 @@ async fn evaluate_rollout(st: &AppState, r: &rollout::Model) -> Result<(), AppEr
         publish_rollout(st, r.id);
     }
     Ok(())
+}
+
+/// Targets of `actions`' finished installs whose reported running version
+/// disagrees with the set the action installed (`[ddi] version_attribute`).
+async fn unconfirmed_targets(
+    st: &AppState,
+    actions: &[action::Model],
+) -> Result<HashSet<i64>, AppError> {
+    if st.cfg.ddi.version_attribute.is_none() {
+        return Ok(HashSet::new());
+    }
+    let finished: HashMap<i64, i64> = actions
+        .iter()
+        .filter(|a| a.status == "finished")
+        .map(|a| (a.target_id, a.ds_id))
+        .collect();
+    if finished.is_empty() {
+        return Ok(HashSet::new());
+    }
+    // Only targets still carrying this rollout's set: a later install's
+    // mismatch is not this group's business.
+    let targets: Vec<target::Model> = target::Entity::find()
+        .filter(target::Column::Id.is_in(finished.keys().copied()))
+        .all(&st.db)
+        .await?
+        .into_iter()
+        .filter(|t| t.installed_ds_id == finished.get(&t.id).copied())
+        .collect();
+    Ok(crate::domain::version_check::mismatches(st, &targets)
+        .await?
+        .into_keys()
+        .collect())
 }
 
 /// Whether `group` is the last group of its rollout by order.

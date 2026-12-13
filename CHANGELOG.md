@@ -26,6 +26,9 @@ decisions.
   1.2.1; `_links` keep the tenant prefix (#243)
 - `docker/`: a Dockerfile and Compose files for raptor on its own, with
   optional Postgres and RustFS overlays
+- Opt-in `[ddi] version_attribute`: a device-reported running version is
+  checked against its installed set; a mismatch shows as `versionMismatch`, in
+  the console and `raptorctl`, and holds rollout groups (#219)
 
 ### Changed
 

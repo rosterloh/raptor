@@ -490,6 +490,7 @@ fn target_type_field_omitted_when_none() {
         installed_ds: None,
         assigned_ds: None,
         tags: vec![],
+        version_mismatch: None,
         links: serde_json::Value::Null,
     };
     let v = serde_json::to_value(&t).unwrap();
@@ -500,6 +501,7 @@ fn target_type_field_omitted_when_none() {
     assert!(v.get("installedDs").is_none());
     assert!(v.get("assignedDs").is_none());
     assert!(v.get("tags").is_none());
+    assert!(v.get("versionMismatch").is_none());
 }
 
 /// The enriched shape the target list and single-target read return.
@@ -514,6 +516,20 @@ fn target_rest_carries_set_and_tag_refs() {
         "installedDs": {"id": 4, "name": "gw-linux-2026.05", "version": "3.2.1", "type": "os_app"},
         "assignedDs": {"id": 7, "name": "gw-linux-2026.07", "version": "3.4.0", "type": "os_app"},
         "tags": [{"id": 2, "name": "linux-gw", "colour": "#4f9cf9"}],
+        "_links": {}
+    }));
+}
+
+#[test]
+fn target_rest_carries_version_mismatch() {
+    round_trip::<TargetRest>(json!({
+        "controllerId": "d1", "name": "gw-01", "description": null,
+        "updateStatus": "in_sync",
+        "createdAt": 1, "lastModifiedAt": 2,
+        "address": null, "ipAddress": null, "lastControllerRequestAt": 3,
+        "pollStatus": null, "requestAttributes": true,
+        "installedDs": {"id": 7, "name": "gw-linux-2026.07", "version": "3.4.0", "type": "os_app"},
+        "versionMismatch": {"reported": "3.2.1", "expected": "3.4.0"},
         "_links": {}
     }));
 }

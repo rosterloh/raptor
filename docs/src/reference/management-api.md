@@ -107,6 +107,26 @@ because `assigned_ds_id` and `installed_ds_id` are columns on the target row.
 The set `type` is the type *key* (`os`, `app`, `os_app`), not its id: it is what
 says whether a given device class can install that set at all.
 
+### Version mismatch
+
+With [`[ddi] version_attribute`](configuration.md#ddi--device-facing-api) set,
+the same two endpoints add `versionMismatch` when the version the device
+reports in that attribute is not its installed set's `version`:
+
+```jsonc
+{
+  "controllerId": "dev-a91f3c",
+  "updateStatus": "in_sync",
+  "installedDs": { "id": 7, "name": "gw-linux", "version": "2026.07", "type": "os_app" },
+  "versionMismatch": { "reported": "2026.05", "expected": "2026.07" }
+}
+```
+
+Also a raptor extension, and omitted when the versions match, when the device
+does not report the attribute, or when the check is off. `updateStatus` keeps
+hawkBit's values. See
+[Checking the running version](../guides/reporting-success.md#checking-the-running-version).
+
 ## Software modules & artifacts
 
 | Method | Path | Description |

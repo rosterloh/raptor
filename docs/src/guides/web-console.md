@@ -122,6 +122,9 @@ answers writes to these keys with `403`. See
 ### Targets
 
 The list shows each target's group alongside its tags, state and installed set.
+A `≠ reports <version>` badge beside the state marks a device that reports
+another version than its installed set (see
+[Checking the running version](reporting-success.md#checking-the-running-version)).
 Clicking a group filters the list to it — the only way to discover which groups
 are in use, as there is no endpoint that enumerates them. The group box beside
 the search box takes a pattern as well as an exact path, so `plant-a/*` selects
