@@ -2,6 +2,7 @@
 //! (`/rest/v1/targets/{cid}/assignedDS`, `installedDS`), the per-target and
 //! fleet-wide action listings, and action cancellation.
 
+use super::MgmtBase;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::domain::deployment::{action_rest, assign_ds};
 use crate::entity::{
@@ -9,11 +10,11 @@ use crate::entity::{
 };
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms};
+use crate::util::now_ms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::DsAssignment;
 use sea_orm::{
@@ -106,29 +107,28 @@ pub async fn assign(
 pub async fn ds_rest_for(
     st: &AppState,
     ds_id: Option<i64>,
-    headers: &HeaderMap,
+    base: &str,
 ) -> Result<Option<raptor_api_types::DsRest>, AppError> {
     let Some(id) = ds_id else { return Ok(None) };
     let Some(ds) = distribution_set::Entity::find_by_id(id).one(&st.db).await? else {
         return Ok(None);
     };
-    let base = base_url(&st.cfg, headers);
     let ty = distribution_set_type::Entity::find_by_id(ds.type_id)
         .one(&st.db)
         .await?
         .map(|t| t.key)
         .unwrap_or_else(|| "?".into());
-    let modules = super::distribution_sets::load_modules(st, ds.id, &base).await?;
-    Ok(Some(super::mappers::ds_rest(&ds, &ty, modules, &base)))
+    let modules = super::distribution_sets::load_modules(st, ds.id, base).await?;
+    Ok(Some(super::mappers::ds_rest(&ds, &ty, modules, base)))
 }
 
 pub async fn assigned_ds(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(cid): Path<String>,
 ) -> Result<axum::response::Response, AppError> {
     let t = super::targets::find_by_cid(&st.db, &cid).await?;
-    match ds_rest_for(&st, t.assigned_ds_id, &headers).await? {
+    match ds_rest_for(&st, t.assigned_ds_id, &base).await? {
         Some(v) => Ok(axum::response::IntoResponse::into_response(Json(v))),
         None => Ok(axum::response::IntoResponse::into_response(
             StatusCode::NO_CONTENT,
@@ -138,11 +138,11 @@ pub async fn assigned_ds(
 
 pub async fn installed_ds(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(cid): Path<String>,
 ) -> Result<axum::response::Response, AppError> {
     let t = super::targets::find_by_cid(&st.db, &cid).await?;
-    match ds_rest_for(&st, t.installed_ds_id, &headers).await? {
+    match ds_rest_for(&st, t.installed_ds_id, &base).await? {
         Some(v) => Ok(axum::response::IntoResponse::into_response(Json(v))),
         None => Ok(axum::response::IntoResponse::into_response(
             StatusCode::NO_CONTENT,
@@ -152,12 +152,11 @@ pub async fn installed_ds(
 
 pub async fn target_actions(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(cid): Path<String>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<raptor_api_types::ActionRest>>, AppError> {
     let t = super::targets::find_by_cid(&st.db, &cid).await?;
-    let base = base_url(&st.cfg, &headers);
     let mut sel = action::Entity::find().filter(action::Column::TargetId.eq(t.id));
     if let Some(q) = &p.q {
         let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
@@ -179,7 +178,7 @@ pub async fn target_actions(
 
 pub async fn target_action(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path((cid, aid)): Path<(String, i64)>,
 ) -> Result<Json<raptor_api_types::ActionRest>, AppError> {
     let t = super::targets::find_by_cid(&st.db, &cid).await?;
@@ -188,11 +187,7 @@ pub async fn target_action(
         .await?
         .filter(|a| a.target_id == t.id)
         .ok_or(AppError::NotFound("action"))?;
-    Ok(Json(action_rest(
-        &a,
-        Some(&t.controller_id),
-        &base_url(&st.cfg, &headers),
-    )))
+    Ok(Json(action_rest(&a, Some(&t.controller_id), &base)))
 }
 
 fn status_sort_map(f: &str) -> Option<action_status::Column> {
@@ -261,7 +256,7 @@ pub async fn action_status_history(
 /// body carries nothing else.
 pub async fn update_action(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path((cid, aid)): Path<(String, i64)>,
     Json(u): Json<raptor_api_types::ActionUpdate>,
 ) -> Result<Json<raptor_api_types::ActionRest>, AppError> {
@@ -292,17 +287,9 @@ pub async fn update_action(
             &[format!("force type set to {parsed} by operator")],
         )
         .await?;
-        return Ok(Json(action_rest(
-            &a,
-            Some(&t.controller_id),
-            &base_url(&st.cfg, &headers),
-        )));
+        return Ok(Json(action_rest(&a, Some(&t.controller_id), &base)));
     }
-    Ok(Json(action_rest(
-        &a,
-        Some(&t.controller_id),
-        &base_url(&st.cfg, &headers),
-    )))
+    Ok(Json(action_rest(&a, Some(&t.controller_id), &base)))
 }
 
 #[derive(Deserialize)]
@@ -358,10 +345,9 @@ pub async fn cancel_action(
 
 pub async fn all_actions(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<raptor_api_types::ActionRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut sel = action::Entity::find();
     if let Some(q) = &p.q {
         let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;

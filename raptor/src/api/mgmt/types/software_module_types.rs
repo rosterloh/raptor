@@ -1,6 +1,7 @@
 //! Software-module-type CRUD (`/rest/v1/softwaremoduletypes`) — the type
 //! catalogue that software modules reference (e.g. "os", "app").
 
+use crate::api::mgmt::TenantPrefix;
 use crate::api::paging::{ListParams, Paged, page};
 use crate::entity::{ds_type_module, software_module, software_module_type};
 use crate::error::AppError;
@@ -14,7 +15,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
-pub(super) fn sm_type_json(t: &software_module_type::Model) -> Value {
+pub(super) fn sm_type_json(t: &software_module_type::Model, prefix: &str) -> Value {
     json!({
         "id": t.id,
         "key": t.key,
@@ -22,34 +23,37 @@ pub(super) fn sm_type_json(t: &software_module_type::Model) -> Value {
         "description": t.description,
         "maxAssignments": t.max_assignments,
         "deleted": false,
-        "_links": {"self": {"href": format!("/rest/v1/softwaremoduletypes/{}", t.id)}},
+        "_links": {"self": {"href": format!("{prefix}/rest/v1/softwaremoduletypes/{}", t.id)}},
     })
 }
 
 pub async fn sm_types(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<Value>>, AppError> {
     let (rows, total) = page(&st.db, software_module_type::Entity::find(), &p).await?;
     Ok(Json(Paged::new(
-        rows.iter().map(sm_type_json).collect(),
+        rows.iter().map(|t| sm_type_json(t, &prefix)).collect(),
         total,
     )))
 }
 
 pub async fn sm_type(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, AppError> {
     let t = software_module_type::Entity::find_by_id(id)
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("software module type"))?;
-    Ok(Json(sm_type_json(&t)))
+    Ok(Json(sm_type_json(&t, &prefix)))
 }
 
 pub async fn sm_type_create(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Json(body): Json<Vec<SmTypeCreate>>,
 ) -> Result<(StatusCode, Json<Vec<Value>>), AppError> {
     let mut out = Vec::with_capacity(body.len());
@@ -74,13 +78,14 @@ pub async fn sm_type_create(
         }
         .insert(&st.db)
         .await?;
-        out.push(sm_type_json(&t));
+        out.push(sm_type_json(&t, &prefix));
     }
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 pub async fn sm_type_update(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
     Json(u): Json<SmTypeUpdate>,
 ) -> Result<Json<Value>, AppError> {
@@ -93,7 +98,7 @@ pub async fn sm_type_update(
         am.description = Set(Some(d));
     }
     let t = am.update(&st.db).await?;
-    Ok(Json(sm_type_json(&t)))
+    Ok(Json(sm_type_json(&t, &prefix)))
 }
 
 pub async fn sm_type_delete(

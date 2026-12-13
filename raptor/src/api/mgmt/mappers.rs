@@ -90,7 +90,7 @@ pub fn ds_rest(
     }
 }
 
-pub fn user_rest(u: &user::Model) -> UserRest {
+pub fn user_rest(u: &user::Model, prefix: &str) -> UserRest {
     UserRest {
         id: u.id,
         username: u.username.clone(),
@@ -99,6 +99,6 @@ pub fn user_rest(u: &user::Model) -> UserRest {
         enabled: u.enabled,
         created_at: u.created_at,
         last_modified_at: u.updated_at,
-        links: json!({"self": {"href": format!("/rest/v1/users/{}", u.id)}}),
+        links: json!({"self": {"href": format!("{prefix}/rest/v1/users/{}", u.id)}}),
     }
 }
