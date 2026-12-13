@@ -257,6 +257,11 @@ $ raptorctl target get dev-042
 selected target's status, assigned/installed set, and action history on the
 right, and running rollouts underneath the target list.
 
+A target whose reported version differs from its installed set (see
+[Checking the running version](reporting-success.md#checking-the-running-version))
+shows `≠ reports <version>` in the TUI and in `raptorctl target list` and
+`target get`.
+
 ```console
 $ raptorctl tui [--refresh <seconds>]   # default 5, 0 disables auto-refresh
 ```

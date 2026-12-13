@@ -63,6 +63,7 @@ pub fn target_rest(
         installed_ds: None,
         assigned_ds: None,
         tags: Vec::new(),
+        version_mismatch: None,
         links: json!({"self": {"href": format!("{base}/rest/v1/targets/{}", t.controller_id)}}),
     }
 }

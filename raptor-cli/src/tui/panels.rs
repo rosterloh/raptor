@@ -178,11 +178,18 @@ fn draw_targets(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 .as_ref()
                 .map(|d| format!("{}:{}", d.name, d.version))
                 .unwrap_or_else(|| "-".into());
+            let mut ds = vec![Span::styled(ds, Style::default().fg(theme.fg_muted))];
+            if let Some(m) = &t.version_mismatch {
+                ds.push(Span::styled(
+                    format!("  ≠ reports {}", m.reported),
+                    Style::default().fg(theme.warning),
+                ));
+            }
             Row::new(vec![
                 Cell::from(status_glyph(&t.update_status)).style(Style::default().fg(color)),
                 Cell::from(t.controller_id.clone()).style(Style::default().fg(theme.fg)),
                 Cell::from(t.update_status.replace('_', " ")).style(Style::default().fg(color)),
-                Cell::from(ds).style(Style::default().fg(theme.fg_muted)),
+                Cell::from(Line::from(ds)),
             ])
         })
         .collect();
@@ -271,8 +278,6 @@ fn draw_detail(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         f.render_widget(panel(theme, "(no targets)", theme.fg_muted), area);
         return;
     };
-    let [summary, history_area] =
-        Layout::vertical([Constraint::Length(7), Constraint::Min(0)]).areas(area);
 
     let assigned = t
         .assigned_ds
@@ -293,7 +298,7 @@ fn draw_detail(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let lines = vec![
+    let mut lines = vec![
         Line::from(vec![
             Span::styled("status    ", Style::default().fg(theme.fg_muted)),
             Span::styled(
@@ -309,6 +314,21 @@ fn draw_detail(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         )),
         Line::from(format!("tags      {tags}")),
     ];
+    if let Some(m) = &t.version_mismatch {
+        lines.push(Line::from(vec![
+            Span::styled("version   ", Style::default().fg(theme.fg_muted)),
+            Span::styled(
+                format!("≠ reports {}, installed set is {}", m.reported, m.expected),
+                Style::default().fg(theme.warning),
+            ),
+        ]));
+    }
+    // Lines plus the two border rows.
+    let [summary, history_area] = Layout::vertical([
+        Constraint::Length(lines.len() as u16 + 2),
+        Constraint::Min(0),
+    ])
+    .areas(area);
     let block = panel(theme, &t.controller_id, theme.accent);
     f.render_widget(Paragraph::new(lines).block(block), summary);
 
@@ -690,6 +710,25 @@ mod tests {
         ];
         let text = screen(&mut app, 200, 60);
         assert!(text.contains("[1234] flash failed"), "{text}");
+    }
+
+    /// A device reporting another version than its installed set shows it in
+    /// the list and the detail pane (#219); a matching one shows nothing.
+    #[tokio::test]
+    async fn version_mismatch_shows_in_list_and_detail() {
+        let mut app = test_app();
+        let mut t = target("a", "in_sync");
+        t.version_mismatch = Some(raptor_api_types::VersionMismatch {
+            reported: "1.0".into(),
+            expected: "2.0".into(),
+        });
+        app.handle_msg(Msg::Targets(0, Ok(vec![t, target("b", "in_sync")])));
+        let text = screen(&mut app, 200, 60);
+        assert!(
+            text.contains("≠ reports 1.0, installed set is 2.0"),
+            "{text}"
+        );
+        assert_eq!(text.matches("≠ reports 1.0").count(), 2, "{text}");
     }
 
     /// The rollouts panel shows three rows at 80x24; selecting past them must

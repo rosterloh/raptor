@@ -6,6 +6,7 @@ use super::MgmtBase;
 use super::mappers::{TargetRest, target_rest};
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
+use crate::domain::version_check::{self, VersionMismatch};
 use crate::entity::{
     action, distribution_set, distribution_set_type, rollout_target_group, target,
     target_attribute, target_metadata, target_tag, target_tag_assignment, target_type,
@@ -23,7 +24,7 @@ use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, ModelTrait,
     QueryFilter, TransactionTrait,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -285,10 +286,12 @@ fn attach_refs(
     model: &target::Model,
     sets: &BTreeMap<i64, DsRef>,
     tags: &BTreeMap<i64, Vec<TagRef>>,
+    mismatches: &HashMap<i64, VersionMismatch>,
 ) {
     out.installed_ds = model.installed_ds_id.and_then(|id| sets.get(&id).cloned());
     out.assigned_ds = model.assigned_ds_id.and_then(|id| sets.get(&id).cloned());
     out.tags = tags.get(&model.id).cloned().unwrap_or_default();
+    out.version_mismatch = mismatches.get(&model.id).cloned();
 }
 
 pub async fn list(
@@ -305,11 +308,12 @@ pub async fn list(
     sel = apply_sort(sel, &p.sort, &fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
     let (sets, tags) = batch_refs(&st.db, &rows).await?;
+    let mismatches = version_check::mismatches(&st, &rows).await?;
     let content = rows
         .iter()
         .map(|t| {
             let mut out = target_rest(t, interval, &base, who.role);
-            attach_refs(&mut out, t, &sets, &tags);
+            attach_refs(&mut out, t, &sets, &tags, &mismatches);
             out
         })
         .collect();
@@ -326,8 +330,9 @@ pub async fn get_one(
     // Same shape as a row of the list, so a consumer does not have to special-case
     // the single-target payload.
     let (sets, tags) = batch_refs(&st.db, std::slice::from_ref(&t)).await?;
+    let mismatches = version_check::mismatches(&st, std::slice::from_ref(&t)).await?;
     let mut out = target_rest(&t, st.cfg.ddi.polling_duration(), &base, who.role);
-    attach_refs(&mut out, &t, &sets, &tags);
+    attach_refs(&mut out, &t, &sets, &tags, &mismatches);
     Ok(Json(out))
 }
 

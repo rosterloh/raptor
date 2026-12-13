@@ -155,6 +155,7 @@ intervals.
 | `auto_confirm_default` | bool | `false` | give newly created targets `autoConfirm`, so `confirmation_flow` can't strand confirmation-unaware clients |
 | `artifact_http_url` | string | *(unset)* | plain-HTTP base advertised in the DDI `download-http` links; unset means they reuse `url` |
 | `trusted_proxy_header` | string | *(unset)* | header to read the device address from behind a reverse proxy, e.g. `x-forwarded-for`; unset uses the socket peer |
+| `version_attribute` | string | *(unset)* | `configData` attribute holding the version the device runs, checked against its installed set's `version` — see [Checking the running version](../guides/reporting-success.md#checking-the-running-version); unset turns the check off |
 
 ### `[ddi.header_auth]` — certificate authentication
 

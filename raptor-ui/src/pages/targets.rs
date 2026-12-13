@@ -335,7 +335,14 @@ pub fn Targets(
                                             },
                                         }
                                     }
-                                    td { class: TD, StatusBadge { status: t.update_status.clone() } }
+                                    td { class: TD,
+                                        div { class: "flex flex-wrap items-center gap-1",
+                                            StatusBadge { status: t.update_status.clone() }
+                                            if let Some(m) = t.version_mismatch.clone() {
+                                                VersionMismatchBadge { m }
+                                            }
+                                        }
+                                    }
                                     td {
                                         class: "{TD} text-right font-mono text-xs text-muted-foreground",
                                         title: {t.last_controller_request_at.map(logic::format_ts).unwrap_or_default()},

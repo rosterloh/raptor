@@ -413,6 +413,7 @@ pub async fn apply_feedback(
         ("closed", _) => {
             set_action(st, a, "finished", false).await?;
             set_target_status(st, t, Some(a.ds_id), "in_sync").await?;
+            crate::domain::version_check::request_after_success(st, t).await?;
             st.metrics.action_finished();
             tracing::info!(controller_id = %t.controller_id, action_id = a.id, "update finished");
         }

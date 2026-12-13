@@ -7,17 +7,11 @@
 use crate::entity::{distribution_set, target, target_attribute};
 use crate::error::AppError;
 use crate::state::AppState;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+pub use raptor_api_types::VersionMismatch;
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
+};
 use std::collections::HashMap;
-
-/// A target whose reported running version is not its installed set's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VersionMismatch {
-    /// The attribute value the device reported.
-    pub reported: String,
-    /// The `version` of the target's installed distribution set.
-    pub expected: String,
-}
 
 /// Compares a reported version with the installed set's. Either side absent
 /// means there is nothing to check; surrounding whitespace is ignored.
@@ -70,6 +64,31 @@ pub async fn mismatches(
             Some((t, m))
         })
         .collect())
+}
+
+/// After a reported success, asks the device to send its attributes again,
+/// so the version it reports once it has rebooted gets checked. Only for a
+/// target that has reported the attribute before: any other target keeps
+/// today's behaviour.
+pub async fn request_after_success(st: &AppState, t: &target::Model) -> Result<(), AppError> {
+    let Some(key) = st.cfg.ddi.version_attribute.as_deref() else {
+        return Ok(());
+    };
+    if t.request_attributes {
+        return Ok(());
+    }
+    let reports_it = target_attribute::Entity::find()
+        .filter(target_attribute::Column::TargetId.eq(t.id))
+        .filter(target_attribute::Column::Key.eq(key))
+        .count(&st.db)
+        .await?
+        > 0;
+    if reports_it {
+        let mut am: target::ActiveModel = t.clone().into();
+        am.request_attributes = Set(true);
+        am.update(&st.db).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
