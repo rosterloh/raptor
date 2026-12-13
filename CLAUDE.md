@@ -65,7 +65,9 @@ so bump a tool there, not in workflow YAML. `mise tasks` lists them.
 ```sh
 mise run check   # lint + wasm clippy + tests
 cargo test -p raptor --features otel --test telemetry   # otel-gated test
-# S3 suite: needs a `raptor-test` bucket; keys default to testkey/testsecret
+mise run test-pg   # Postgres suite in a throwaway container (needs Docker)
+mise run test-s3   # S3 suite against a throwaway RustFS bucket (needs Docker)
+# Against your own S3 store: needs a `raptor-test` bucket; keys default to testkey/testsecret
 # (override with TEST_S3_ACCESS_KEY / TEST_S3_SECRET_KEY)
 TEST_S3_ENDPOINT=http://localhost:9000 cargo nextest run -p raptor --run-ignored all
 ```
