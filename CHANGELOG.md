@@ -22,8 +22,16 @@ decisions.
   the console, `raptorctl action status` and the TUI (#216)
 - `externalRef` on `POST /rest/v1/targets/{cid}/assignedDS`, stored on the
   action and filterable with `q=externalRef==` (#212)
+- Management API also served under `/{tenant}/rest/v1/...`, as in hawkBit
+  1.2.1; `_links` keep the tenant prefix (#243)
 - `docker/`: a Dockerfile and Compose files for raptor on its own, with
   optional Postgres and RustFS overlays
+
+### Changed
+
+- The auto-assign sweep skips targets already on the filter's distribution set
+  or with an active action inside its target query, not with one query per
+  target (#201)
 
 ### Fixed
 

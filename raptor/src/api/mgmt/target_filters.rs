@@ -2,16 +2,17 @@
 //! `autoAssignDS` sub-resource that links a filter to an auto-assigned
 //! distribution set.
 
+use super::MgmtBase;
 use crate::api::mgmt::actions::ds_rest_for;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::entity::{distribution_set, target_filter};
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms};
+use crate::util::now_ms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use raptor_api_types::{
@@ -78,7 +79,7 @@ fn validate_query(q: &str) -> Result<(), AppError> {
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Json(body): Json<TargetFilterCreate>,
 ) -> Result<(StatusCode, Json<TargetFilterRest>), AppError> {
     validate_query(&body.query)?;
@@ -103,18 +104,14 @@ pub async fn create(
     }
     .insert(&st.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(filter_rest(&f, &base_url(&st.cfg, &headers))),
-    ))
+    Ok((StatusCode::CREATED, Json(filter_rest(&f, &base))))
 }
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TargetFilterRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut sel = target_filter::Entity::find();
     if let Some(q) = &p.q {
         let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
@@ -130,16 +127,16 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
     let f = find(&st, id).await?;
-    Ok(Json(filter_rest(&f, &base_url(&st.cfg, &headers))))
+    Ok(Json(filter_rest(&f, &base)))
 }
 
 pub async fn update(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Json(u): Json<TargetFilterUpdate>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
@@ -154,7 +151,7 @@ pub async fn update(
     }
     am.updated_at = Set(now_ms());
     let f = am.update(&st.db).await?;
-    Ok(Json(filter_rest(&f, &base_url(&st.cfg, &headers))))
+    Ok(Json(filter_rest(&f, &base)))
 }
 
 pub async fn delete(
@@ -168,11 +165,11 @@ pub async fn delete(
 
 pub async fn get_auto_assign(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
     let f = find(&st, id).await?;
-    match ds_rest_for(&st, f.auto_assign_ds_id, &headers).await? {
+    match ds_rest_for(&st, f.auto_assign_ds_id, &base).await? {
         Some(v) => Ok(Json(v).into_response()),
         None => Ok(StatusCode::NO_CONTENT.into_response()),
     }
@@ -180,7 +177,7 @@ pub async fn get_auto_assign(
 
 pub async fn set_auto_assign(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Json(body): Json<AutoAssignRequest>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
@@ -210,12 +207,12 @@ pub async fn set_auto_assign(
     let f = am.update(&st.db).await?;
     // Assign to every currently matching target immediately (hawkBit semantics).
     crate::domain::target_filter::run_auto_assign(&st, &f).await?;
-    Ok(Json(filter_rest(&f, &base_url(&st.cfg, &headers))))
+    Ok(Json(filter_rest(&f, &base)))
 }
 
 pub async fn delete_auto_assign(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
     let f = find(&st, id).await?;
@@ -224,5 +221,5 @@ pub async fn delete_auto_assign(
     am.auto_assign_action_type = Set(None);
     am.updated_at = Set(now_ms());
     let f = am.update(&st.db).await?;
-    Ok(Json(filter_rest(&f, &base_url(&st.cfg, &headers))))
+    Ok(Json(filter_rest(&f, &base)))
 }

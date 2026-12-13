@@ -2,6 +2,7 @@
 //! compatible-distribution-set-type membership sub-resource.
 
 use super::distribution_set_types::ds_type_json;
+use crate::api::mgmt::TenantPrefix;
 use crate::api::paging::{ListParams, Paged, page};
 use crate::entity::{distribution_set_type, target, target_type, target_type_ds_type};
 use crate::error::AppError;
@@ -15,8 +16,8 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
-fn target_type_json(t: &target_type::Model) -> Value {
-    let base = format!("/rest/v1/targettypes/{}", t.id);
+fn target_type_json(t: &target_type::Model, prefix: &str) -> Value {
+    let base = format!("{prefix}/rest/v1/targettypes/{}", t.id);
     json!({
         "id": t.id,
         "name": t.name,
@@ -44,28 +45,31 @@ async fn check_ds_types(st: &AppState, refs: &[TypeRef]) -> Result<(), AppError>
 
 pub async fn tt_list(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<Value>>, AppError> {
     let (rows, total) = page(&st.db, target_type::Entity::find(), &p).await?;
     Ok(Json(Paged::new(
-        rows.iter().map(target_type_json).collect(),
+        rows.iter().map(|t| target_type_json(t, &prefix)).collect(),
         total,
     )))
 }
 
 pub async fn tt_one(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, AppError> {
     let t = target_type::Entity::find_by_id(id)
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("target type"))?;
-    Ok(Json(target_type_json(&t)))
+    Ok(Json(target_type_json(&t, &prefix)))
 }
 
 pub async fn tt_create(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Json(body): Json<Vec<TargetTypeCreate>>,
 ) -> Result<(StatusCode, Json<Vec<Value>>), AppError> {
     for c in &body {
@@ -100,13 +104,14 @@ pub async fn tt_create(
             .insert(&st.db)
             .await?;
         }
-        out.push(target_type_json(&t));
+        out.push(target_type_json(&t, &prefix));
     }
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 pub async fn tt_update(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
     Json(u): Json<TargetTypeUpdate>,
 ) -> Result<Json<Value>, AppError> {
@@ -137,7 +142,7 @@ pub async fn tt_update(
         am.colour = Set(Some(c));
     }
     let t = am.update(&st.db).await?;
-    Ok(Json(target_type_json(&t)))
+    Ok(Json(target_type_json(&t, &prefix)))
 }
 
 pub async fn tt_delete(
@@ -166,6 +171,7 @@ pub async fn tt_delete(
 
 pub async fn tt_compat_list(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<Paged<Value>>, AppError> {
     target_type::Entity::find_by_id(id)
@@ -183,7 +189,7 @@ pub async fn tt_compat_list(
         .await?;
     let total = types.len() as u64;
     Ok(Json(Paged::new(
-        types.iter().map(ds_type_json).collect(),
+        types.iter().map(|t| ds_type_json(t, &prefix)).collect(),
         total,
     )))
 }

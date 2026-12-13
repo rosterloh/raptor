@@ -1,6 +1,7 @@
 //! Distribution set CRUD (`/rest/v1/distributionsets`), module assignment, and
 //! invalidation. Metadata sub-resources live in `metadata`.
 
+use super::MgmtBase;
 use super::mappers::{DsRest, SmRest, ds_rest};
 use super::software_modules::type_keys;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
@@ -10,11 +11,11 @@ use crate::entity::{
 };
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms};
+use crate::util::now_ms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{DsCreate, DsInvalidate, DsUpdate, ModuleRef};
 use sea_orm::{
@@ -140,7 +141,7 @@ pub async fn ds_with_modules(
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Json(body): Json<Vec<DsCreate>>,
 ) -> Result<(StatusCode, Json<Vec<DsRest>>), AppError> {
     // Phase 1: Validate all items first (no writes)
@@ -199,7 +200,6 @@ pub async fn create(
     }
 
     // Phase 2: Insert all items
-    let base = base_url(&st.cfg, &headers);
     let mut out = Vec::with_capacity(body.len());
     for c in body {
         let ty = distribution_set_type::Entity::find()
@@ -243,10 +243,9 @@ pub async fn create(
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<DsRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut sel = distribution_set::Entity::find();
     if let Some(q) = &p.q {
         sel = sel.filter(condition(q)?);
@@ -262,21 +261,19 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<DsRest>, AppError> {
     let ds = distribution_set::Entity::find_by_id(id)
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("distribution set"))?;
-    Ok(Json(
-        ds_with_modules(&st, &ds, &base_url(&st.cfg, &headers)).await?,
-    ))
+    Ok(Json(ds_with_modules(&st, &ds, &base).await?))
 }
 
 pub async fn update(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Json(body): Json<DsUpdate>,
 ) -> Result<Json<DsRest>, AppError> {
@@ -317,9 +314,7 @@ pub async fn update(
     }
     am.updated_at = Set(now_ms());
     let ds = am.update(&st.db).await?;
-    Ok(Json(
-        ds_with_modules(&st, &ds, &base_url(&st.cfg, &headers)).await?,
-    ))
+    Ok(Json(ds_with_modules(&st, &ds, &base).await?))
 }
 
 /// `POST /rest/v1/distributionsets/{id}/invalidate` — see
@@ -415,7 +410,7 @@ pub async fn assign_modules(
 
 pub async fn assigned_modules(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Query(_p): Query<ListParams>,
 ) -> Result<Json<Paged<SmRest>>, AppError> {
@@ -423,7 +418,7 @@ pub async fn assigned_modules(
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("distribution set"))?;
-    let mods = load_modules(&st, id, &base_url(&st.cfg, &headers)).await?;
+    let mods = load_modules(&st, id, &base).await?;
     let total = mods.len() as u64;
     Ok(Json(Paged::new(mods, total)))
 }

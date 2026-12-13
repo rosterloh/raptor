@@ -42,7 +42,19 @@ pub fn build_app(state: AppState) -> Router {
     } else {
         app
     };
-    app.with_state(state)
+    let tenant = state.cfg.tenant.clone();
+    let app: Router = app.with_state(state);
+    // Unmatched requests get one more pass, through every layer above, with
+    // `/{tenant}/rest/...` rewritten to `/rest/...` (#243). Rewriting before
+    // routing keeps `MatchedPath`, the role gate and the audit log on the
+    // canonical path; the second pass has no fallback of its own, so it can't
+    // loop.
+    let canonical = app.clone();
+    app.fallback(move |req: Request| {
+        let canonical = canonical.clone();
+        let req = crate::api::mgmt::tenant_alias(&tenant, req);
+        async move { tower::ServiceExt::oneshot(canonical, req).await }
+    })
 }
 
 /// Classify a matched route into a low-cardinality API label.

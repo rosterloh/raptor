@@ -32,7 +32,8 @@ pub struct Config {
     pub ddi: DdiConfig,
     pub mgmt: MgmtConfig,
     /// Tenant name this instance answers to on the DDI `/{tenant}/controller/v1/...`
-    /// path segment. DDI requests naming any other tenant are rejected —
+    /// and Management API `/{tenant}/rest/v1/...` path segments. Requests
+    /// naming any other tenant are rejected —
     /// raptor is single-tenant by design (run one instance per fleet); see
     /// openspec/changes/archive/2026-08-26-multi-tenancy/design.md. Compared
     /// case-insensitively, since Zephyr's `CONFIG_HAWKBIT_TENANT` defaults to

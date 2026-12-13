@@ -2,6 +2,7 @@
 //! auto-confirm toggles. Action/deployment sub-resources live in `actions`,
 //! metadata sub-resources in `metadata`.
 
+use super::MgmtBase;
 use super::mappers::{TargetRest, target_rest};
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
@@ -11,11 +12,11 @@ use crate::entity::{
 };
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms, random_token};
+use crate::util::{now_ms, random_token};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{DsRef, TagRef, TargetCreate, TargetUpdate};
 use sea_orm::{
@@ -128,7 +129,7 @@ pub async fn find_by_cid(db: &DatabaseConnection, cid: &str) -> Result<target::M
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Json(body): Json<Vec<TargetCreate>>,
 ) -> Result<(StatusCode, Json<Vec<TargetRest>>), AppError> {
@@ -160,7 +161,6 @@ pub async fn create(
     }
 
     // Phase 2: Insert all items
-    let base = base_url(&st.cfg, &headers);
     let interval = st.cfg.ddi.polling_duration();
     let mut out = Vec::with_capacity(body.len());
     for c in body {
@@ -293,11 +293,10 @@ fn attach_refs(
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TargetRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let interval = st.cfg.ddi.polling_duration();
     let mut sel = target::Entity::find();
     if let Some(q) = &p.q {
@@ -319,7 +318,7 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path(cid): Path<String>,
 ) -> Result<Json<TargetRest>, AppError> {
@@ -327,19 +326,14 @@ pub async fn get_one(
     // Same shape as a row of the list, so a consumer does not have to special-case
     // the single-target payload.
     let (sets, tags) = batch_refs(&st.db, std::slice::from_ref(&t)).await?;
-    let mut out = target_rest(
-        &t,
-        st.cfg.ddi.polling_duration(),
-        &base_url(&st.cfg, &headers),
-        who.role,
-    );
+    let mut out = target_rest(&t, st.cfg.ddi.polling_duration(), &base, who.role);
     attach_refs(&mut out, &t, &sets, &tags);
     Ok(Json(out))
 }
 
 pub async fn update(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path(cid): Path<String>,
     Json(u): Json<TargetUpdate>,
@@ -366,7 +360,7 @@ pub async fn update(
     Ok(Json(target_rest(
         &t,
         st.cfg.ddi.polling_duration(),
-        &base_url(&st.cfg, &headers),
+        &base,
         who.role,
     )))
 }
