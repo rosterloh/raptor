@@ -155,6 +155,10 @@ with `detailStatus: downloaded` and the target's installed DS is left unchanged.
 For all other types `downloaded` is recorded as progress only. Posting feedback
 to a non-active action returns `410 Gone`.
 
+raptor takes `closed`/`success` at its word: the target becomes `in_sync`
+whether or not the new image has booted. Send it only after a good boot into
+the new image; see [Reporting Success After Boot](../guides/reporting-success.md).
+
 Confirmation feedback uses a different body:
 
 ```json

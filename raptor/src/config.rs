@@ -391,6 +391,11 @@ pub struct DdiConfig {
     /// certificate (hawkBit's "header authentication"). Off by default.
     #[serde(default)]
     pub header_auth: HeaderAuthConfig,
+    /// Device attribute (from `configData`) holding the version the device
+    /// is running, compared against its installed set's `version` to catch an
+    /// A/B fallback after a reported success. Unset: no cross-check.
+    #[serde(default)]
+    pub version_attribute: Option<String>,
 }
 
 /// `[ddi.header_auth]`. Header names and matching follow hawkBit 1.2's
@@ -450,6 +455,7 @@ impl Default for DdiConfig {
             artifact_http_url: None,
             trusted_proxy_header: None,
             header_auth: HeaderAuthConfig::default(),
+            version_attribute: None,
         }
     }
 }
