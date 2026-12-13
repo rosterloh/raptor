@@ -24,6 +24,8 @@ decisions.
   action and filterable with `q=externalRef==` (#212)
 - Management API also served under `/{tenant}/rest/v1/...`, as in hawkBit
   1.2.1; `_links` keep the tenant prefix (#243)
+- `docker/`: a Dockerfile and Compose files for raptor on its own, with
+  optional Postgres and RustFS overlays
 
 ### Changed
 
