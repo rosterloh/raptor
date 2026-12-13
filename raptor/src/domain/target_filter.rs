@@ -13,7 +13,7 @@ use crate::error::AppError;
 use crate::metrics::{SWEEP_SKIP_AUTO_ASSIGN_FILTER, SWEEP_SKIP_AUTO_ASSIGN_TARGET};
 use crate::state::AppState;
 use sea_orm::sea_query::{Query, SimpleExpr};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 /// Targets with no action (any status) for `ds_id`, like hawkBit's
 /// `hasNotDistributionSetInActions`.
@@ -25,6 +25,26 @@ fn never_had_ds(ds_id: i64) -> SimpleExpr {
             .and_where(action::Column::DsId.eq(ds_id))
             .to_owned(),
     )
+}
+
+/// Targets without an active action, as one subquery rather than an
+/// `active_action` lookup per target (#201).
+fn no_active_action() -> SimpleExpr {
+    target::Column::Id.not_in_subquery(
+        Query::select()
+            .column(action::Column::TargetId)
+            .from(action::Entity)
+            .and_where(action::Column::Active.eq(true))
+            .to_owned(),
+    )
+}
+
+/// `assigned_ds_id IS DISTINCT FROM ds_id`, spelled so SQLite and Postgres
+/// both accept it.
+fn not_on_ds(ds_id: i64) -> Condition {
+    Condition::any()
+        .add(target::Column::AssignedDsId.is_null())
+        .add(target::Column::AssignedDsId.ne(ds_id))
 }
 
 /// Assigns `ds_id` to `target` unless it already has that DS assigned or has an
@@ -90,10 +110,14 @@ pub async fn run_auto_assign(st: &AppState, filter: &target_filter::Model) -> Re
     let targets = target::Entity::find()
         .filter(cond)
         .filter(never_had_ds(ds_id))
+        .filter(not_on_ds(ds_id))
+        .filter(no_active_action())
         .order_by_asc(target::Column::Id)
         .all(&st.db)
         .await?;
     let action_type = filter.auto_assign_action_type.as_deref();
+    // maybe_assign re-checks each target, so one that starts a deployment
+    // mid-sweep is still left alone.
     for t in targets {
         maybe_assign(st, &t, ds_id, action_type).await?;
     }

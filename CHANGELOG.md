@@ -23,6 +23,12 @@ decisions.
 - `externalRef` on `POST /rest/v1/targets/{cid}/assignedDS`, stored on the
   action and filterable with `q=externalRef==` (#212)
 
+### Changed
+
+- The auto-assign sweep skips targets already on the filter's distribution set
+  or with an active action inside its target query, not with one query per
+  target (#201)
+
 ### Fixed
 
 - DDI `configData` rejects attribute keys or values over 128 characters with
