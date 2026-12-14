@@ -46,22 +46,25 @@ area and records two entries in the module's
 
 | Key | Value |
 |---|---|
-| `mcuboot.keyhash` | lowercase hex of the `KEYHASH` TLV: the SHA-256 (SHA-384 for a SHA-384 image) of the signing public key |
+| `mcuboot.keyhash` | lowercase hex of the `KEYHASH` TLV: the signing public key hashed with the image's hash algorithm (SHA-256 by default; SHA-384 or SHA-512 for an image signed with `--sha 384` or `--sha 512`) |
 | `mcuboot.version` | the header's image version, `major.minor.revision+build` |
 
 An image signed with `imgtool sign --public-key-format full` carries the whole
 public key instead; raptor hashes it with the image's hash algorithm, which
-gives the value `KEYHASH` would have held. An unsigned image records only
-`mcuboot.version`.
+gives the value `KEYHASH` would have held. An image with a `PUBKEY` but no
+SHA-256, SHA-384 or SHA-512 hash TLV records no `mcuboot.keyhash`. An unsigned
+image records only `mcuboot.version`.
 
 `raptorctl module get` and `ds get` and the console's module and
 distribution-set pages show the key hash, so you can see which key signed a
 release without downloading it and running `imgtool verify`. It is
 informational only: raptor does not verify the signature. To get the hash of a
-key to compare with:
+key to compare with, hash its raw public key with the image's algorithm
+(`sha384sum` or `sha512sum` for `--sha 384` or `--sha 512` images;
+`imgtool getpubhash` is always SHA-256):
 
 ```bash
-imgtool getpubhash -k root-ed25519.pem -e raw -o key.hash && xxd -p -c 64 key.hash
+imgtool getpub -k root-ed25519.pem -e raw -o key.pub && sha256sum key.pub
 ```
 
 - Off by default: without the key, uploads read nothing back and record no

@@ -67,6 +67,10 @@ Artifact *size* is capped separately by the top-level `max_artifact_size`.
 inspect_mcuboot = true
 ```
 
+Each MCUboot upload then overwrites the module's `mcuboot.version` and
+`mcuboot.keyhash`, including values set by hand, and sets them not visible to
+devices (`targetVisible: false`). Keep hand-written metadata under other keys.
+
 ## `[cleanup]` — automatic action cleanup
 
 Deletes closed actions past a retention window, along with their status

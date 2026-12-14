@@ -11,7 +11,7 @@ When `[artifacts] inspect_mcuboot` is true and an uploaded artifact is a little-
 
 #### Scenario: Full public key
 - **WHEN** the image carries a `PUBKEY` TLV instead of `KEYHASH`
-- **THEN** `mcuboot.keyhash` is the hex of the image hash algorithm (SHA-256, or SHA-384 with a `SHA384` TLV) over the key
+- **THEN** `mcuboot.keyhash` is the hex of the image hash algorithm (the `SHA256`, `SHA384` or `SHA512` TLV's) over the key, and with none of those TLVs no `mcuboot.keyhash` is recorded
 
 #### Scenario: Off by default
 - **WHEN** `[artifacts] inspect_mcuboot` is unset and a signed MCUboot image is uploaded

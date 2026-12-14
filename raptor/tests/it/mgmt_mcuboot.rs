@@ -6,7 +6,9 @@
 //! --slot-size 0x1000` plus `--version 1.2.3+4 --security-counter 7`
 //! (`signed-keyhash.bin`, KEYHASH TLV and a protected TLV area) or
 //! `--version 0.9.0 --public-key-format full` (`signed-pubkey.bin`, PUBKEY TLV);
-//! `unsigned.bin` is the same without `-k`, `--version 2.0.0`.
+//! `unsigned.bin` is the same without `-k`, `--version 2.0.0`;
+//! `signed-sha512-pubkey.bin` adds `--version 3.1.0 --sha 512
+//! --public-key-format full`.
 
 use crate::common;
 use crate::common::{create_module, multipart_upload};
@@ -17,9 +19,12 @@ use tower::ServiceExt;
 
 const SIGNED_KEYHASH: &[u8] = include_bytes!("../fixtures/mcuboot/signed-keyhash.bin");
 const SIGNED_PUBKEY: &[u8] = include_bytes!("../fixtures/mcuboot/signed-pubkey.bin");
+const SIGNED_SHA512_PUBKEY: &[u8] = include_bytes!("../fixtures/mcuboot/signed-sha512-pubkey.bin");
 const UNSIGNED: &[u8] = include_bytes!("../fixtures/mcuboot/unsigned.bin");
 /// The KEYHASH TLV `imgtool dumpinfo` prints for the fixtures' key.
 const KEYHASH: &str = "b834413596e338006bf0678446209faa351abaeaef9347ef35c72fc6c968dba2";
+/// The KEYHASH TLV of the same key signed with `--sha 512`.
+const KEYHASH_SHA512: &str = "f897203baf57f17352f28c09e3134677ddd10f3594c2f444473b12a5bb002e67267d6c449de98a3313bc17524016a0bbf229ddbf9053c1044ac80050480a5af1";
 
 async fn upload(app: &Router, module: i64, name: &str, bytes: &[u8]) {
     let resp = app
@@ -93,6 +98,20 @@ async fn full_public_key_image_records_same_keyhash() {
         vec![
             entry("mcuboot.keyhash", KEYHASH),
             entry("mcuboot.version", "0.9.0+0"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn sha512_full_public_key_image_hashes_with_sha512() {
+    let app = inspecting().await;
+    let id = create_module(&app, "app").await;
+    upload(&app, id, "zephyr.signed.bin", SIGNED_SHA512_PUBKEY).await;
+    assert_eq!(
+        metadata(&app, id).await,
+        vec![
+            entry("mcuboot.keyhash", KEYHASH_SHA512),
+            entry("mcuboot.version", "3.1.0+0"),
         ]
     );
 }

@@ -18,7 +18,7 @@ use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, TransactionTrait,
 };
-use sha2::{Digest, Sha256, Sha384};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::ops::Range;
 
 /// Module metadata key holding the lowercase-hex signing-key hash.
@@ -35,6 +35,7 @@ const TLV_KEYHASH: u16 = 0x01;
 const TLV_PUBKEY: u16 = 0x02;
 const TLV_SHA256: u16 = 0x10;
 const TLV_SHA384: u16 = 0x11;
+const TLV_SHA512: u16 = 0x12;
 /// Upper bound of both TLV areas together: each length is a `u16`.
 const MAX_TLV_AREA: u64 = 2 * u16::MAX as u64;
 
@@ -108,7 +109,7 @@ impl Header {
             return None;
         }
         off += TLV_INFO_SIZE;
-        let (mut keyhash, mut pubkey, mut sha384) = (None, None, false);
+        let (mut keyhash, mut pubkey, mut hash_tlv) = (None, None, None);
         while off < end {
             let kind = u16_at(area, off)?;
             let len = usize::from(u16_at(area, off + 2)?);
@@ -118,19 +119,22 @@ impl Header {
             match kind {
                 TLV_KEYHASH => keyhash = Some(hex::encode(value)),
                 TLV_PUBKEY => pubkey = Some(value),
-                TLV_SHA384 => sha384 = true,
-                TLV_SHA256 => sha384 = false,
+                TLV_SHA256 | TLV_SHA384 | TLV_SHA512 => hash_tlv = Some(kind),
                 _ => {}
             }
             off += 4 + len;
         }
         // imgtool's KEYHASH is the image hash algorithm over the same key bytes
-        // it embeds as PUBKEY with `--public-key-format full`.
+        // it embeds as PUBKEY with `--public-key-format full`. With no known
+        // hash TLV we can't tell which algorithm, so record no key hash.
         let keyhash = keyhash.or_else(|| {
-            pubkey.map(|k| match sha384 {
-                true => hex::encode(Sha384::digest(k)),
-                false => hex::encode(Sha256::digest(k)),
-            })
+            let k = pubkey?;
+            match hash_tlv? {
+                TLV_SHA256 => Some(hex::encode(Sha256::digest(k))),
+                TLV_SHA384 => Some(hex::encode(Sha384::digest(k))),
+                TLV_SHA512 => Some(hex::encode(Sha512::digest(k))),
+                _ => None,
+            }
         });
         Some(ImageInfo {
             version: self.version.clone(),
@@ -328,6 +332,40 @@ mod tests {
             parse_image(&b).unwrap().keyhash,
             Some(hex::encode(Sha384::digest(key)))
         );
+        let b = image(
+            (0, 1, 0, 0),
+            &[],
+            &[(TLV_SHA512, &[0; 64]), (TLV_PUBKEY, key)],
+        );
+        assert_eq!(
+            parse_image(&b).unwrap().keyhash,
+            Some(hex::encode(Sha512::digest(key)))
+        );
+    }
+
+    #[test]
+    fn pubkey_without_known_hash_tlv_records_no_keyhash() {
+        let key = b"public key bytes";
+        for tlvs in [
+            &[(TLV_PUBKEY, &key[..])][..],
+            &[(0x13, &[0; 32][..]), (TLV_PUBKEY, &key[..])][..],
+        ] {
+            let info = parse_image(&image((0, 1, 0, 0), &[], tlvs)).unwrap();
+            assert_eq!(info.keyhash, None);
+        }
+    }
+
+    #[test]
+    fn rejects_protected_area_size_mismatch() {
+        let mut b = image(
+            (1, 0, 0, 0),
+            &[(0x50, &[1, 0, 0, 0])],
+            &[(TLV_KEYHASH, &[0x11; 32])],
+        );
+        assert!(parse_image(&b).is_some());
+        let prot = u16_at(&b, 10).unwrap();
+        b[10..12].copy_from_slice(&(prot + 4).to_le_bytes());
+        assert_eq!(parse_image(&b), None);
     }
 
     #[test]
