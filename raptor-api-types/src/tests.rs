@@ -670,3 +670,37 @@ fn user_shapes() {
         "permissions": ["READ_TARGET"], "role": "read_only"
     }));
 }
+
+#[test]
+fn action_status_code_shapes() {
+    round_trip::<ActionStatusCodeRest>(json!({
+        "id": 1, "code": 1234, "name": "DOWNLOAD_HASH_MISMATCH",
+        "description": "Hash mismatch during download", "severity": "ERROR",
+        "createdAt": 1, "lastModifiedAt": 2,
+        "_links": {"self": {"href": "http://x/rest/v1/action-status-codes/1"}}
+    }));
+    // hawkBit omits a null description.
+    round_trip::<ActionStatusCodeRest>(json!({
+        "id": 1, "code": 7, "name": "N", "severity": "TRACE",
+        "createdAt": 1, "lastModifiedAt": 1, "_links": {}
+    }));
+    round_trip::<ActionStatusCodeCreate>(json!({
+        "code": 1234, "name": "DOWNLOAD_HASH_MISMATCH",
+        "description": "Hash mismatch during download", "severity": "ERROR"
+    }));
+    round_trip::<ActionStatusCodeCreate>(json!({"code": 1, "name": "N"}));
+    round_trip::<ActionStatusCodeUpdate>(json!({"severity": "WARN"}));
+    round_trip::<UndocumentedActionStatusCode>(json!({"code": 100}));
+    let levels: Vec<_> = ActionStatusCodeSeverity::ALL
+        .iter()
+        .map(|s| serde_json::to_value(s).unwrap())
+        .collect();
+    assert_eq!(
+        levels,
+        json!(["TRACE", "DEBUG", "INFO", "WARN", "ERROR"])
+            .as_array()
+            .unwrap()
+            .clone()
+    );
+    assert!(serde_json::from_value::<ActionStatusCodeSeverity>(json!("FATAL")).is_err());
+}

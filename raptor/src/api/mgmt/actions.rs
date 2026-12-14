@@ -284,6 +284,7 @@ pub async fn update_action(
             &st,
             &a,
             "forced",
+            None,
             &[format!("force type set to {parsed} by operator")],
         )
         .await?;
@@ -322,6 +323,7 @@ pub async fn cancel_action(
             &st,
             &a,
             "canceled",
+            st.cfg.action_status_codes.canceled,
             &["force canceled by operator".into()],
         )
         .await?;
@@ -336,6 +338,7 @@ pub async fn cancel_action(
             &st,
             &a,
             "canceling",
+            st.cfg.action_status_codes.canceling,
             &["cancel requested by operator".into()],
         )
         .await?;

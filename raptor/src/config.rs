@@ -61,11 +61,58 @@ pub struct Config {
     /// hard-delete the rest. Off by default.
     #[serde(default)]
     pub retention: RetentionConfig,
+    /// Codes the server writes on the action statuses it creates itself
+    /// (hawkBit's `action.status.code.*` tenant keys). All unset by default.
+    #[serde(default)]
+    pub action_status_codes: ActionStatusCodesConfig,
     /// OpenTelemetry (OTLP) export. Absent by default; when present with an
     /// endpoint, traces/metrics/logs are shipped to the collector. Requires the
     /// `otel` build feature — without it, this section is parsed but ignored.
     #[serde(default)]
     pub otel: Option<OtelConfig>,
+}
+
+/// `[action_status_codes]`: the code written on each kind of status the
+/// server records itself, and as the action's `lastStatusCode` (except
+/// `download`). Unset means no code, as in hawkBit. Unlike hawkBit, raptor
+/// only records `retrieved` and `download` statuses at all when their code is
+/// set. It has no offline assignment and creates no skipped rollout actions,
+/// so `offline_assigned` and `skipped` are reported but never written.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionStatusCodesConfig {
+    pub assigned: Option<i32>,
+    pub offline_assigned: Option<i32>,
+    pub skipped: Option<i32>,
+    pub retrieved: Option<i32>,
+    pub download: Option<i32>,
+    pub auto_confirmation: Option<i32>,
+    pub wait_for_confirmation: Option<i32>,
+    pub canceling: Option<i32>,
+    pub canceled: Option<i32>,
+}
+
+impl ActionStatusCodesConfig {
+    /// Each setting with its hawkBit tenant key, for `/rest/v1/system/configs`.
+    pub fn hawkbit_keys(&self) -> [(&'static str, Option<i32>); 9] {
+        [
+            ("action.status.code.assigned", self.assigned),
+            ("action.status.code.offline-assigned", self.offline_assigned),
+            ("action.status.code.skipped", self.skipped),
+            ("action.status.code.retrieved", self.retrieved),
+            ("action.status.code.download", self.download),
+            (
+                "action.status.code.auto-confirmation",
+                self.auto_confirmation,
+            ),
+            (
+                "action.status.code.wait-for-confirmation",
+                self.wait_for_confirmation,
+            ),
+            ("action.status.code.canceling", self.canceling),
+            ("action.status.code.canceled", self.canceled),
+        ]
+    }
 }
 
 /// `[storage]`: which backend holds artifact blobs.
@@ -753,6 +800,32 @@ password_hash = "$argon2id$fake"
             assert_eq!(cfg.cleanup.action_expiry_days, 30);
             assert_eq!(cfg.retention.keep_releases, None);
             assert!(cfg.otel.is_none());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn action_status_codes_parse_and_reject_typos() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("raptor.toml", MINIMAL)?;
+            let cfg = Config::load(Some(std::path::Path::new("raptor.toml"))).unwrap();
+            assert!(
+                cfg.action_status_codes
+                    .hawkbit_keys()
+                    .iter()
+                    .all(|(_, c)| c.is_none())
+            );
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[action_status_codes]\ncanceled = 900\n"),
+            )?;
+            let cfg = Config::load(Some(std::path::Path::new("raptor.toml"))).unwrap();
+            assert_eq!(cfg.action_status_codes.canceled, Some(900));
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[action_status_codes]\ncancelled = 900\n"),
+            )?;
+            assert!(Config::load(Some(std::path::Path::new("raptor.toml"))).is_err());
             Ok(())
         });
     }

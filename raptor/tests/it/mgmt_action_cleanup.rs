@@ -115,6 +115,7 @@ async fn an_expired_action_goes_with_its_whole_status_history() {
         &st,
         &action,
         "proceeding",
+        None,
         &["step one".into(), "step two".into()],
     )
     .await

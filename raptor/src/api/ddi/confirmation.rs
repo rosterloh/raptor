@@ -55,7 +55,7 @@ pub async fn confirmation_feedback(
     }
     match fb.confirmation.as_str() {
         "confirmed" => {
-            crate::domain::deployment::confirm_action(&st, &a, &fb.details).await?;
+            crate::domain::deployment::confirm_action(&st, &a, None, &fb.details).await?;
         }
         "denied" => {
             crate::domain::deployment::deny_action(&st, &a, &fb.details).await?;

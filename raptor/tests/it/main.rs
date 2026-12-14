@@ -16,6 +16,7 @@ mod ddi_version_check;
 mod e2e;
 mod health;
 mod mgmt_action_cleanup;
+mod mgmt_action_status_codes;
 mod mgmt_action_types;
 mod mgmt_artifacts;
 mod mgmt_assignment;

@@ -76,6 +76,9 @@ fn tenant_configs(cfg: &Config) -> BTreeMap<String, TenantConfigValue> {
     m.insert("action.cleanup.auto.status".into(), g(json!(statuses)));
     // Not implemented yet (#10); reported so clients see a definite value.
     m.insert("multi.assignments.enabled".into(), g(json!(false)));
+    for (key, code) in cfg.action_status_codes.hawkbit_keys() {
+        m.insert(key.into(), g(json!(code)));
+    }
     m
 }
 
