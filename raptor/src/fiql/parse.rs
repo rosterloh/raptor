@@ -222,6 +222,18 @@ mod tests {
     }
 
     #[test]
+    fn nested_sub_entity_field_names() {
+        assert_eq!(
+            parse("distributionSet.type.key==os").unwrap(),
+            cmp("distributionSet.type.key", Op::Eq, &["os"])
+        );
+        assert_eq!(
+            parse("tag.id=in=(1,2)").unwrap(),
+            cmp("tag.id", Op::In, &["1", "2"])
+        );
+    }
+
+    #[test]
     fn rejects_garbage() {
         for bad in [
             "",

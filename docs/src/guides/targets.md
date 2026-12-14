@@ -46,8 +46,9 @@ curl -u admin:pw 'localhost:8088/rest/v1/targets?q=updateStatus==error'
 ```
 
 Filterable fields include `controllerId` (alias `id`), `name`, `description`,
-`updateStatus`, `lastControllerRequestAt`, `address`, and `group`. See
-[Filtering with FIQL](./fiql.md).
+`updateStatus`, `lastControllerRequestAt`, `address`, `group`, `tag`
+(`tag.id`), and the assigned or installed set (`assignedDS.id==42`,
+`installedDS.type==os`). See [Filtering with FIQL](./fiql.md).
 
 ## Groups
 

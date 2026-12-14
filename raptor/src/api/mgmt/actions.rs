@@ -54,6 +54,17 @@ fn fiql_map(f: &str) -> Option<action::Column> {
     }
 }
 
+/// Compiles a FIQL query over actions, including the set an action deploys
+/// (`distributionSet.id==3`, `distributionSet.type==os`).
+fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
+    let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
+    let virtual_field = |field: &str, op: &crate::fiql::Op, values: &[String]| {
+        let fk = sea_orm::sea_query::Expr::col((action::Entity, action::Column::DsId));
+        super::distribution_sets::ds_ref_field("distributionset", fk, field, op, values)
+    };
+    crate::fiql::to_condition_ext(&expr, &fiql_map, &virtual_field)
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum OneOrMany {
@@ -159,8 +170,7 @@ pub async fn target_actions(
     let t = super::targets::find_by_cid(&st.db, &cid).await?;
     let mut sel = action::Entity::find().filter(action::Column::TargetId.eq(t.id));
     if let Some(q) = &p.q {
-        let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
-        sel = sel.filter(crate::fiql::to_condition(&expr, &fiql_map)?);
+        sel = sel.filter(condition(q)?);
     }
     sel = if p.sort.is_some() {
         apply_sort(sel, &p.sort, &fiql_map)?
@@ -350,8 +360,7 @@ pub async fn all_actions(
 ) -> Result<Json<Paged<raptor_api_types::ActionRest>>, AppError> {
     let mut sel = action::Entity::find();
     if let Some(q) = &p.q {
-        let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
-        sel = sel.filter(crate::fiql::to_condition(&expr, &fiql_map)?);
+        sel = sel.filter(condition(q)?);
     }
     sel = if p.sort.is_some() {
         apply_sort(sel, &p.sort, &fiql_map)?

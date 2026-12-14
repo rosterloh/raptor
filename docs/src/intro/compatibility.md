@@ -52,7 +52,7 @@ setups), not a hawkBit 1.x compatibility item — see the [Auth](#auth) table.
 | Action `lastStatusCode` from device `status.code`, `q=lastStatusCode==` | ✅ |
 | Per-target auto-confirm | ✅ |
 | FIQL filter targets by auto-confirm status (`autoConfirm==`, hawkBit 1.1) | ✅ |
-| FIQL sub-entity id fields (`tag.id==`, `assignedDS.id==`, …, hawkBit 1.2) | ❌ ([#213](https://github.com/rosterloh/raptor/issues/213)) |
+| FIQL sub-entity id fields (`tag.id==`, `assignedDS.id==`, …, hawkBit 1.2) | ✅ |
 | Target groups (`group` attribute, `q=group==`) | ✅ |
 | Paging (`offset`/`limit`), `sort=`, `q=` FIQL on lists | ✅ |
 | Software-module / distribution-set / target **types** CRUD (composition drives `complete`; target-type/DS-type compatibility enforced) | ✅ |

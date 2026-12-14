@@ -45,6 +45,28 @@ fn fiql_map(f: &str) -> Option<target_filter::Column> {
     }
 }
 
+/// Compiles a FIQL query over target filters, including their auto-assign set
+/// (`autoAssignDistributionSet.id==3`). hawkBit offers only `id`, `name` and
+/// `version` there, not the type.
+fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
+    let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
+    let virtual_field = |field: &str, op: &crate::fiql::Op, values: &[String]| {
+        const PREFIX: &str = "autoassigndistributionset";
+        if field
+            .to_ascii_lowercase()
+            .starts_with(&format!("{PREFIX}.type"))
+        {
+            return None;
+        }
+        let fk = sea_orm::sea_query::Expr::col((
+            target_filter::Entity,
+            target_filter::Column::AutoAssignDsId,
+        ));
+        super::distribution_sets::ds_ref_field(PREFIX, fk, field, op, values)
+    };
+    crate::fiql::to_condition_ext(&expr, &fiql_map, &virtual_field)
+}
+
 pub fn filter_rest(f: &target_filter::Model, base: &str) -> TargetFilterRest {
     TargetFilterRest {
         id: f.id,
@@ -114,8 +136,7 @@ pub async fn list(
 ) -> Result<Json<Paged<TargetFilterRest>>, AppError> {
     let mut sel = target_filter::Entity::find();
     if let Some(q) = &p.q {
-        let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
-        sel = sel.filter(crate::fiql::to_condition(&expr, &fiql_map)?);
+        sel = sel.filter(condition(q)?);
     }
     sel = apply_sort(sel, &p.sort, &fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;

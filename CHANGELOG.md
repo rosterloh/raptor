@@ -29,6 +29,11 @@ decisions.
 - Opt-in `[ddi] version_attribute`: a device-reported running version is
   checked against its installed set; a mismatch shows as `versionMismatch`, in
   the console and `raptorctl`, and holds rollout groups (#219)
+- FIQL sub-entity fields as in hawkBit 1.2: `tag.id`/`tag.name`,
+  `assignedDS.`/`installedDS.` and action/rollout `distributionSet.`
+  `id`/`name`/`version`/`type`, DS `type`, and target filter
+  `autoAssignDistributionSet.`; `tag` still means the name and `type` the key
+  (#213)
 
 ### Changed
 
