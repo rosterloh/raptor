@@ -1,5 +1,5 @@
 //! MCUboot version and signing-key hash recorded as module metadata on
-//! artifact upload (#198).
+//! artifact upload with `[artifacts] inspect_mcuboot` (#198).
 //!
 //! Fixtures: imgtool 2.1.0, a throwaway ed25519 key, a 200-byte random payload:
 //! `imgtool sign -k key.pem --header-size 0x20 --pad-header --align 4
@@ -55,9 +55,23 @@ fn entry(key: &str, value: &str) -> Value {
     json!({"key": key, "value": value, "targetVisible": false})
 }
 
+async fn inspecting() -> Router {
+    common::setup_with(|c| c.artifacts.inspect_mcuboot = true)
+        .await
+        .0
+}
+
+#[tokio::test]
+async fn off_by_default_stores_nothing() {
+    let (app, _) = common::setup().await;
+    let id = create_module(&app, "app").await;
+    upload(&app, id, "zephyr.signed.bin", SIGNED_KEYHASH).await;
+    assert!(metadata(&app, id).await.is_empty());
+}
+
 #[tokio::test]
 async fn signed_image_records_keyhash_and_version() {
-    let (app, _) = common::setup().await;
+    let app = inspecting().await;
     let id = create_module(&app, "app").await;
     upload(&app, id, "zephyr.signed.bin", SIGNED_KEYHASH).await;
     assert_eq!(
@@ -71,7 +85,7 @@ async fn signed_image_records_keyhash_and_version() {
 
 #[tokio::test]
 async fn full_public_key_image_records_same_keyhash() {
-    let (app, _) = common::setup().await;
+    let app = inspecting().await;
     let id = create_module(&app, "app").await;
     upload(&app, id, "zephyr.signed.bin", SIGNED_PUBKEY).await;
     assert_eq!(
@@ -85,7 +99,7 @@ async fn full_public_key_image_records_same_keyhash() {
 
 #[tokio::test]
 async fn non_mcuboot_and_truncated_artifacts_store_nothing() {
-    let (app, _) = common::setup().await;
+    let app = inspecting().await;
     let id = create_module(&app, "app").await;
     upload(&app, id, "rootfs.ext4", b"hello world").await;
     upload(&app, id, "short.bin", &SIGNED_KEYHASH[..8]).await;
@@ -101,7 +115,7 @@ async fn non_mcuboot_and_truncated_artifacts_store_nothing() {
 
 #[tokio::test]
 async fn later_upload_replaces_values() {
-    let (app, _) = common::setup().await;
+    let app = inspecting().await;
     let id = create_module(&app, "app").await;
     let resp = app
         .clone()
@@ -132,8 +146,11 @@ async fn later_upload_replaces_values() {
 
 #[tokio::test]
 async fn full_metadata_quota_skips_without_failing_upload() {
-    let (app, _) =
-        common::setup_with(|c| c.quota.max_metadata_entries_per_software_module = 1).await;
+    let (app, _) = common::setup_with(|c| {
+        c.artifacts.inspect_mcuboot = true;
+        c.quota.max_metadata_entries_per_software_module = 1;
+    })
+    .await;
     let id = create_module(&app, "app").await;
     let resp = app
         .clone()

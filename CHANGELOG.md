@@ -29,9 +29,10 @@ decisions.
 - Opt-in `[ddi] version_attribute`: a device-reported running version is
   checked against its installed set; a mismatch shows as `versionMismatch`, in
   the console and `raptorctl`, and holds rollout groups (#219)
-- A signed MCUboot artifact records its signing-key hash and image version as
-  module metadata (`mcuboot.keyhash`, `mcuboot.version`), shown by the new
-  `raptorctl module get`, `ds get` and the console (#198)
+- Opt-in `[artifacts] inspect_mcuboot`: a signed MCUboot artifact records its
+  signing-key hash and image version as module metadata (`mcuboot.keyhash`,
+  `mcuboot.version`), shown by the new `raptorctl module get`, `ds get` and the
+  console (#198)
 
 ### Changed
 

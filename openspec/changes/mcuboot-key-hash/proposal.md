@@ -9,7 +9,8 @@ this change only records and shows the key.
 
 ## What Changes
 
-- On artifact upload, raptor reads the MCUboot header and TLV areas of the
+- Opt-in `[artifacts] inspect_mcuboot` (default false); unset, nothing below
+  happens. With it, on artifact upload raptor reads the MCUboot header and TLV areas of the
   stored blob (two ranged reads) and upserts module metadata
   `mcuboot.version` (`major.minor.revision+build`) and, for a signed image,
   `mcuboot.keyhash` (hex of the `KEYHASH` TLV, or the image hash algorithm over
@@ -26,5 +27,6 @@ this change only records and shows the key.
 ## Impact
 
 - `raptor` (`domain::mcuboot`, artifact upload), `raptor-cli`, `raptor-ui`,
-  docs, `CHANGELOG.md`. No schema or wire-format change.
+  `config`, docs, example config, `CHANGELOG.md`. No schema or wire-format
+  change; existing configs keep working.
 - Specs: `software-modules`, `raptorctl`.

@@ -38,7 +38,8 @@ is a `429`. See the
 
 ## MCUboot images: signing key and version
 
-When an uploaded artifact is a signed MCUboot image (the `zephyr.signed.bin`
+With [`[artifacts] inspect_mcuboot = true`](../reference/configuration.md#artifacts--artifact-inspection),
+when an uploaded artifact is a signed MCUboot image (the `zephyr.signed.bin`
 that `west build` or `imgtool sign` produces), raptor reads its header and TLV
 area and records two entries in the module's
 [metadata](../reference/management-api.md#software-modules--artifacts):
@@ -63,6 +64,8 @@ key to compare with:
 imgtool getpubhash -k root-ed25519.pem -e raw -o key.hash && xxd -p -c 64 key.hash
 ```
 
+- Off by default: without the key, uploads read nothing back and record no
+  `mcuboot.*` entries.
 - Anything else — a rootfs, a `.swu`, a truncated or big-endian image — records
   nothing, and the upload succeeds as before.
 - Each MCUboot upload overwrites both entries, including values set by hand, so

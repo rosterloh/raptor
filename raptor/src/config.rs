@@ -25,6 +25,9 @@ pub struct Config {
     /// Max artifact upload size in bytes.
     #[serde(default = "default_max_artifact_size")]
     pub max_artifact_size: u64,
+    /// What raptor reads from uploaded artifacts. Nothing by default.
+    #[serde(default)]
+    pub artifacts: ArtifactsConfig,
     /// External base URL used in _links; derived from the Host header when unset.
     #[serde(default)]
     pub url: Option<String>,
@@ -66,6 +69,15 @@ pub struct Config {
     /// `otel` build feature — without it, this section is parsed but ignored.
     #[serde(default)]
     pub otel: Option<OtelConfig>,
+}
+
+/// `[artifacts]`: optional inspection of uploaded artifact contents.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ArtifactsConfig {
+    /// Parse an MCUboot image's header and TLVs on upload and record its
+    /// version and signing-key hash as module metadata. Off by default.
+    #[serde(default)]
+    pub inspect_mcuboot: bool,
 }
 
 /// `[storage]`: which backend holds artifact blobs.

@@ -56,6 +56,17 @@ for intermediate statuses.
 
 Artifact *size* is capped separately by the top-level `max_artifact_size`.
 
+## `[artifacts]` — artifact inspection
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `inspect_mcuboot` | bool | `false` | on upload, read an MCUboot image's header and TLVs and record its version and signing-key hash as module metadata (`mcuboot.version`, `mcuboot.keyhash`); see [MCUboot images](../guides/modules-artifacts.md#mcuboot-images-signing-key-and-version) |
+
+```toml
+[artifacts]
+inspect_mcuboot = true
+```
+
 ## `[cleanup]` — automatic action cleanup
 
 Deletes closed actions past a retention window, along with their status

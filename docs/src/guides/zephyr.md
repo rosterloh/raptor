@@ -164,10 +164,10 @@ upload anything else into an MCU module.
 
 ## Which key signed a release
 
-When you upload `zephyr.signed.bin`, raptor records the MCUboot image version
-and the hash of the signing key on the module. `raptorctl module get`, `ds get`
-and the console show the hash, so a dev-key image or a missed key rotation shows
-up before the rollout. See
+With `[artifacts] inspect_mcuboot = true`, when you upload `zephyr.signed.bin`,
+raptor records the MCUboot image version and the hash of the signing key on the
+module. `raptorctl module get`, `ds get` and the console show the hash, so a
+dev-key image or a missed key rotation shows up before the rollout. See
 [MCUboot images](modules-artifacts.md#mcuboot-images-signing-key-and-version).
 
 ## Update size: no delta, but compression

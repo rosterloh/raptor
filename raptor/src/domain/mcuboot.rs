@@ -173,8 +173,12 @@ async fn inspect(st: &AppState, sha256: &str, size: u64) -> std::io::Result<Opti
 
 /// Records an uploaded artifact's MCUboot version and key hash on its module,
 /// replacing earlier values. Never fails the upload: a read or DB error, or a
-/// full metadata quota, is logged and the metadata skipped.
+/// full metadata quota, is logged and the metadata skipped. Does nothing
+/// unless `[artifacts] inspect_mcuboot` is set.
 pub async fn record_upload(st: &AppState, module_id: i64, sha256: &str, size: i64) {
+    if !st.cfg.artifacts.inspect_mcuboot {
+        return;
+    }
     let info = match inspect(st, sha256, size.max(0) as u64).await {
         Ok(Some(info)) => info,
         Ok(None) => return,
