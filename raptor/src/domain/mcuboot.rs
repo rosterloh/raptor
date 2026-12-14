@@ -1,0 +1,350 @@
+//! MCUboot image inspection on artifact upload (#198): records the image
+//! version and the hash of the signing key as software-module metadata, so an
+//! operator can see which key signed a release without downloading it.
+//! Informational only: an artifact this cannot parse stores nothing and the
+//! upload still succeeds. Nothing here verifies a signature.
+//!
+//! Layout per mcuboot `boot/bootutil/include/bootutil/image.h` and imgtool's
+//! `image.py`: a 32-byte little-endian header, `hdr_size` bytes from the start
+//! of the image, then `img_size` payload bytes, then an optional protected TLV
+//! area (magic `0x6908`) and the unprotected one (`0x6907`), each led by
+//! `{u16 magic, u16 total_len}` with `total_len` counting that 4-byte info.
+//! Big-endian images (`imgtool --endian big`) fail the magic check.
+
+use crate::entity::sm_metadata;
+use crate::state::AppState;
+use futures::StreamExt;
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, TransactionTrait,
+};
+use sha2::{Digest, Sha256, Sha384};
+use std::ops::Range;
+
+/// Module metadata key holding the lowercase-hex signing-key hash.
+pub const KEYHASH_KEY: &str = "mcuboot.keyhash";
+/// Module metadata key holding the image version, `major.minor.revision+build`.
+pub const VERSION_KEY: &str = "mcuboot.version";
+
+const IMAGE_MAGIC: u32 = 0x96f3_b83d;
+const HEADER_SIZE: usize = 32;
+const TLV_INFO_MAGIC: u16 = 0x6907;
+const TLV_PROT_INFO_MAGIC: u16 = 0x6908;
+const TLV_INFO_SIZE: usize = 4;
+const TLV_KEYHASH: u16 = 0x01;
+const TLV_PUBKEY: u16 = 0x02;
+const TLV_SHA256: u16 = 0x10;
+const TLV_SHA384: u16 = 0x11;
+/// Upper bound of both TLV areas together: each length is a `u16`.
+const MAX_TLV_AREA: u64 = 2 * u16::MAX as u64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageInfo {
+    pub version: String,
+    /// `None` for an unsigned image (no `KEYHASH` or `PUBKEY` TLV).
+    pub keyhash: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    protect_tlv_size: u16,
+    version: String,
+    tlv_off: u64,
+}
+
+fn u16_at(b: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(off..off + 2)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
+}
+
+/// Parses the fixed image header; `None` unless it starts with the MCUboot
+/// magic and claims a header at least as large as the struct.
+pub fn parse_header(b: &[u8]) -> Option<Header> {
+    if u32_at(b, 0)? != IMAGE_MAGIC {
+        return None;
+    }
+    let hdr_size = u16_at(b, 8)?;
+    if usize::from(hdr_size) < HEADER_SIZE {
+        return None;
+    }
+    let img_size = u32_at(b, 12)?;
+    let (major, minor) = (*b.get(20)?, *b.get(21)?);
+    let revision = u16_at(b, 22)?;
+    let build = u32_at(b, 24)?;
+    Some(Header {
+        protect_tlv_size: u16_at(b, 10)?,
+        version: format!("{major}.{minor}.{revision}+{build}"),
+        tlv_off: u64::from(hdr_size) + u64::from(img_size),
+    })
+}
+
+impl Header {
+    /// Byte range of the blob that holds the TLV areas, clamped to `size`;
+    /// `None` if the blob ends before the first TLV info.
+    pub fn tlv_range(&self, size: u64) -> Option<Range<u64>> {
+        let start = self.tlv_off;
+        (start + TLV_INFO_SIZE as u64 <= size).then(|| start..size.min(start + MAX_TLV_AREA))
+    }
+
+    /// Walks the TLV areas, `area` starting at [`Self::tlv_range`]'s start.
+    /// `None` if they are missing or run past `area` (truncated image).
+    pub fn parse_tlvs(&self, area: &[u8]) -> Option<ImageInfo> {
+        let mut off = 0usize;
+        if u16_at(area, 0)? == TLV_PROT_INFO_MAGIC {
+            let tot = u16_at(area, 2)?;
+            if self.protect_tlv_size != 0 && tot != self.protect_tlv_size {
+                return None;
+            }
+            off = usize::from(tot);
+        }
+        if u16_at(area, off)? != TLV_INFO_MAGIC {
+            return None;
+        }
+        let end = off + usize::from(u16_at(area, off + 2)?);
+        if end > area.len() {
+            return None;
+        }
+        off += TLV_INFO_SIZE;
+        let (mut keyhash, mut pubkey, mut sha384) = (None, None, false);
+        while off < end {
+            let kind = u16_at(area, off)?;
+            let len = usize::from(u16_at(area, off + 2)?);
+            let value = area
+                .get(off + 4..off + 4 + len)
+                .filter(|_| off + 4 + len <= end)?;
+            match kind {
+                TLV_KEYHASH => keyhash = Some(hex::encode(value)),
+                TLV_PUBKEY => pubkey = Some(value),
+                TLV_SHA384 => sha384 = true,
+                TLV_SHA256 => sha384 = false,
+                _ => {}
+            }
+            off += 4 + len;
+        }
+        // imgtool's KEYHASH is the image hash algorithm over the same key bytes
+        // it embeds as PUBKEY with `--public-key-format full`.
+        let keyhash = keyhash.or_else(|| {
+            pubkey.map(|k| match sha384 {
+                true => hex::encode(Sha384::digest(k)),
+                false => hex::encode(Sha256::digest(k)),
+            })
+        });
+        Some(ImageInfo {
+            version: self.version.clone(),
+            keyhash,
+        })
+    }
+}
+
+/// Parses a whole image held in memory.
+pub fn parse_image(b: &[u8]) -> Option<ImageInfo> {
+    let h = parse_header(b)?;
+    let r = h.tlv_range(b.len() as u64)?;
+    h.parse_tlvs(b.get(r.start as usize..r.end as usize)?)
+}
+
+async fn read_range(st: &AppState, sha256: &str, r: Range<u64>) -> std::io::Result<Vec<u8>> {
+    let mut stream = st.store.open(sha256, Some(r)).await?;
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        out.extend_from_slice(&chunk?);
+    }
+    Ok(out)
+}
+
+/// Reads the header and TLV areas of a stored blob back with two ranged reads.
+async fn inspect(st: &AppState, sha256: &str, size: u64) -> std::io::Result<Option<ImageInfo>> {
+    if size < HEADER_SIZE as u64 {
+        return Ok(None);
+    }
+    let head = read_range(st, sha256, 0..HEADER_SIZE as u64).await?;
+    let Some(h) = parse_header(&head) else {
+        return Ok(None);
+    };
+    let Some(r) = h.tlv_range(size) else {
+        return Ok(None);
+    };
+    let area = read_range(st, sha256, r).await?;
+    Ok(h.parse_tlvs(&area))
+}
+
+/// Records an uploaded artifact's MCUboot version and key hash on its module,
+/// replacing earlier values. Never fails the upload: a read or DB error, or a
+/// full metadata quota, is logged and the metadata skipped.
+pub async fn record_upload(st: &AppState, module_id: i64, sha256: &str, size: i64) {
+    let info = match inspect(st, sha256, size.max(0) as u64).await {
+        Ok(Some(info)) => info,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(module_id, sha256, error = %e, "reading artifact for MCUboot header");
+            return;
+        }
+    };
+    if let Err(e) = store(st, module_id, &info).await {
+        tracing::warn!(module_id, sha256, error = ?e, "MCUboot metadata not recorded");
+    }
+}
+
+async fn store(
+    st: &AppState,
+    module_id: i64,
+    info: &ImageInfo,
+) -> Result<(), crate::error::AppError> {
+    let mut entries = vec![(VERSION_KEY, info.version.clone())];
+    if let Some(k) = &info.keyhash {
+        entries.push((KEYHASH_KEY, k.clone()));
+    }
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| *k).collect();
+    let of_module =
+        || sm_metadata::Entity::find().filter(sm_metadata::Column::ModuleId.eq(module_id));
+    let current = of_module().count(&st.db).await?;
+    let present = of_module()
+        .filter(sm_metadata::Column::Key.is_in(keys.clone()))
+        .count(&st.db)
+        .await?;
+    crate::domain::quota::assert_quota(
+        current,
+        keys.len() as u64 - present,
+        st.cfg.quota.max_metadata_entries_per_software_module,
+        "metadata",
+        &format!("software module {module_id}"),
+    )?;
+    let rows = entries.into_iter().map(|(k, v)| sm_metadata::ActiveModel {
+        module_id: Set(module_id),
+        key: Set(k.to_string()),
+        value: Set(v),
+        target_visible: Set(false),
+        ..Default::default()
+    });
+    let txn = st.db.begin().await?;
+    if info.keyhash.is_none() {
+        // An unsigned image replaces a signed one: its old key hash would lie.
+        sm_metadata::Entity::delete_many()
+            .filter(sm_metadata::Column::ModuleId.eq(module_id))
+            .filter(sm_metadata::Column::Key.eq(KEYHASH_KEY))
+            .exec(&txn)
+            .await?;
+    }
+    sm_metadata::Entity::insert_many(rows)
+        .on_conflict(
+            OnConflict::columns([sm_metadata::Column::ModuleId, sm_metadata::Column::Key])
+                .update_columns([
+                    sm_metadata::Column::Value,
+                    sm_metadata::Column::TargetVisible,
+                ])
+                .to_owned(),
+        )
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hand-built little-endian image: header, payload, optional protected
+    /// TLV area, then the unprotected TLVs given.
+    fn image(version: (u8, u8, u16, u32), prot: &[(u16, &[u8])], tlvs: &[(u16, &[u8])]) -> Vec<u8> {
+        let area = |magic: u16, tlvs: &[(u16, &[u8])]| {
+            let mut body = Vec::new();
+            for (t, v) in tlvs {
+                body.extend_from_slice(&t.to_le_bytes());
+                body.extend_from_slice(&(v.len() as u16).to_le_bytes());
+                body.extend_from_slice(v);
+            }
+            let mut a = magic.to_le_bytes().to_vec();
+            a.extend_from_slice(&((body.len() + 4) as u16).to_le_bytes());
+            a.extend(body);
+            a
+        };
+        let prot_area = if prot.is_empty() {
+            vec![]
+        } else {
+            area(TLV_PROT_INFO_MAGIC, prot)
+        };
+        let payload = [0xa5u8; 64];
+        let mut b = Vec::new();
+        b.extend_from_slice(&IMAGE_MAGIC.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // load addr
+        b.extend_from_slice(&0x200u16.to_le_bytes()); // hdr_size
+        b.extend_from_slice(&(prot_area.len() as u16).to_le_bytes());
+        b.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // flags
+        b.push(version.0);
+        b.push(version.1);
+        b.extend_from_slice(&version.2.to_le_bytes());
+        b.extend_from_slice(&version.3.to_le_bytes());
+        b.resize(0x200, 0);
+        b.extend_from_slice(&payload);
+        b.extend(prot_area);
+        b.extend(area(TLV_INFO_MAGIC, tlvs));
+        b
+    }
+
+    #[test]
+    fn keyhash_and_version() {
+        let kh = [0x11u8; 32];
+        let b = image(
+            (1, 2, 3, 4),
+            &[(0x50, &[1, 0, 0, 0])],
+            &[(TLV_SHA256, &[0; 32]), (TLV_KEYHASH, &kh), (0x22, &[0; 64])],
+        );
+        assert_eq!(
+            parse_image(&b),
+            Some(ImageInfo {
+                version: "1.2.3+4".into(),
+                keyhash: Some(hex::encode(kh)),
+            })
+        );
+    }
+
+    #[test]
+    fn pubkey_hashed_with_image_hash_algorithm() {
+        let key = b"public key bytes";
+        let b = image(
+            (0, 1, 0, 0),
+            &[],
+            &[(TLV_SHA256, &[0; 32]), (TLV_PUBKEY, key)],
+        );
+        assert_eq!(
+            parse_image(&b).unwrap().keyhash,
+            Some(hex::encode(Sha256::digest(key)))
+        );
+        let b = image(
+            (0, 1, 0, 0),
+            &[],
+            &[(TLV_SHA384, &[0; 48]), (TLV_PUBKEY, key)],
+        );
+        assert_eq!(
+            parse_image(&b).unwrap().keyhash,
+            Some(hex::encode(Sha384::digest(key)))
+        );
+    }
+
+    #[test]
+    fn unsigned_image_has_version_only() {
+        let b = image((2, 0, 0, 0), &[], &[(TLV_SHA256, &[0; 32])]);
+        assert_eq!(
+            parse_image(&b),
+            Some(ImageInfo {
+                version: "2.0.0+0".into(),
+                keyhash: None
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_non_mcuboot_and_truncated() {
+        assert_eq!(parse_image(b"hello world"), None);
+        assert_eq!(parse_image(&[0u8; 4096]), None);
+        let b = image((1, 0, 0, 0), &[], &[(TLV_KEYHASH, &[0x11; 32])]);
+        for cut in [10, HEADER_SIZE, 0x200 + 10, b.len() - 1] {
+            assert_eq!(parse_image(&b[..cut]), None, "cut at {cut}");
+        }
+    }
+}

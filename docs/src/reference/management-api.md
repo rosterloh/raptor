@@ -133,7 +133,7 @@ hawkBit's values. See
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/softwaremodules` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/softwaremodules/{id}` | get / update / delete (`409` if the module belongs to a distribution set) |
-| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character) / list |
+| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character; a signed MCUboot image also sets the module's `mcuboot.keyhash` and `mcuboot.version` [metadata](../guides/modules-artifacts.md#mcuboot-images-signing-key-and-version)) / list |
 | `GET` / `DELETE` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}` | get / delete |
 | `GET` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}/download` | download |
 | `POST` / `GET` | `/rest/v1/softwaremodules/{id}/metadata` | create (JSON array) / list metadata |

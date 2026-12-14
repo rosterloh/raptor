@@ -36,6 +36,45 @@ hold by `[quota] max_artifacts_per_software_module` (default 50) — exceeding i
 is a `429`. See the
 [Configuration Reference](../reference/configuration.md#quota--per-entity-growth-caps).
 
+## MCUboot images: signing key and version
+
+When an uploaded artifact is a signed MCUboot image (the `zephyr.signed.bin`
+that `west build` or `imgtool sign` produces), raptor reads its header and TLV
+area and records two entries in the module's
+[metadata](../reference/management-api.md#software-modules--artifacts):
+
+| Key | Value |
+|---|---|
+| `mcuboot.keyhash` | lowercase hex of the `KEYHASH` TLV: the SHA-256 (SHA-384 for a SHA-384 image) of the signing public key |
+| `mcuboot.version` | the header's image version, `major.minor.revision+build` |
+
+An image signed with `imgtool sign --public-key-format full` carries the whole
+public key instead; raptor hashes it with the image's hash algorithm, which
+gives the value `KEYHASH` would have held. An unsigned image records only
+`mcuboot.version`.
+
+`raptorctl module get` and `ds get` and the console's module and
+distribution-set pages show the key hash, so you can see which key signed a
+release without downloading it and running `imgtool verify`. It is
+informational only: raptor does not verify the signature. To get the hash of a
+key to compare with:
+
+```bash
+imgtool getpubhash -k root-ed25519.pem -e raw -o key.hash && xxd -p -c 64 key.hash
+```
+
+- Anything else — a rootfs, a `.swu`, a truncated or big-endian image — records
+  nothing, and the upload succeeds as before.
+- Each MCUboot upload overwrites both entries, including values set by hand, so
+  a module holding several images shows the last one uploaded. An unsigned
+  image removes `mcuboot.keyhash`.
+- Deleting the artifact leaves the entries; delete them through the metadata
+  API if they no longer apply.
+- The entries count towards `[quota] max_metadata_entries_per_software_module`.
+  When the module is full, raptor logs a warning and skips them; the upload
+  still succeeds.
+- `targetVisible` is `false`, so devices don't see them.
+
 ## Content-addressed storage
 
 Blobs are stored **once per SHA-256**, laid out git-object-style:

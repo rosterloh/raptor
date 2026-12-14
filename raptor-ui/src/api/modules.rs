@@ -18,6 +18,23 @@ pub async fn get_module(id: i64) -> ApiResult<SmRest> {
     get_json(&format!("/rest/v1/softwaremodules/{id}")).await
 }
 
+/// The signing-key hash the server recorded from a signed MCUboot image on
+/// the module (#198), if any.
+// shortcut: one page of 1000 entries, 10x the default per-module metadata
+// quota; page through if an operator raises the quota past it.
+pub async fn module_keyhash(id: i64) -> ApiResult<Option<String>> {
+    get_json::<PagedList<MetadataRest>>(&format!(
+        "/rest/v1/softwaremodules/{id}/metadata?limit=1000"
+    ))
+    .await
+    .map(|p| {
+        p.content
+            .into_iter()
+            .find(|m| m.key == "mcuboot.keyhash")
+            .map(|m| m.value)
+    })
+}
+
 pub async fn create_module(m: &SmCreate) -> ApiResult<Vec<SmRest>> {
     post_json("/rest/v1/softwaremodules", std::slice::from_ref(m)).await
 }

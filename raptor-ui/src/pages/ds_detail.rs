@@ -1,6 +1,6 @@
 use crate::components::ui::{Button, ButtonVariant, Card, Dialog, Input};
 use crate::components::*;
-use crate::pages::{EntityTags, TagKind};
+use crate::pages::{EntityTags, SigningKey, TagKind};
 use crate::{Route, api, logic};
 use dioxus::prelude::*;
 use raptor_api_types::DsUpdate;
@@ -67,10 +67,11 @@ pub fn DsDetail(id: i64) -> Element {
                     } else {
                         ul { class: "space-y-1 text-sm",
                             for m in d.modules.clone() {
-                                li { key: "{m.id}",
+                                li { key: "{m.id}", class: "flex flex-wrap items-baseline gap-x-3",
                                     Link { to: Route::ModuleDetail { id: m.id }, class: "text-primary hover:underline",
                                         "{m.name} {m.version} ({m.module_type})"
                                     }
+                                    SigningKey { module_id: m.id }
                                 }
                             }
                         }

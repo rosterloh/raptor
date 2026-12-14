@@ -24,6 +24,7 @@ mod mgmt_ds_invalidate;
 mod mgmt_events;
 mod mgmt_login;
 mod mgmt_maintenance_window;
+mod mgmt_mcuboot;
 mod mgmt_metadata;
 mod mgmt_oidc;
 mod mgmt_quotas;
