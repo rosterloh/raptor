@@ -7,6 +7,7 @@
 
 mod action_status_codes;
 mod actions;
+mod auto_assignments;
 mod common;
 mod distribution_sets;
 mod events;
@@ -20,6 +21,7 @@ mod users;
 
 pub use action_status_codes::*;
 pub use actions::*;
+pub use auto_assignments::*;
 pub use common::*;
 pub use distribution_sets::*;
 pub use events::*;

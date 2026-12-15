@@ -42,8 +42,16 @@ decisions.
   `id`/`name`/`version`/`type`, DS `type`, and target filter
   `autoAssignDistributionSet.`; `tag` still means the name and `type` the key
   (#213)
+- hawkBit 1.2.0 `/rest/v1/autoassignments`: CRUD, approve/deny, start/pause/
+  resume and `distributionsets/{id}/autoAssignments`; opt-in
+  `auto_assignment_approval_enabled`. `targetfilters/{id}/autoAssignDS` and the
+  added `distributionsets/{id}/autoAssignTargetFilters` are backed by it (#211)
 
 ### Changed
+
+- Filter auto-assignments migrate to `running` auto-assignments on upgrade. A
+  filter query change re-creates its auto-assignment; invalidating or deleting a
+  set deletes its auto-assignments (#211)
 
 - The auto-assign sweep skips targets already on the filter's distribution set
   or with an active action inside its target query, not with one query per

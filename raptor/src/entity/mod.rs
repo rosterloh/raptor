@@ -6,6 +6,7 @@ pub mod action_status;
 pub mod action_status_code;
 pub mod action_status_message;
 pub mod artifact;
+pub mod auto_assignment;
 pub mod distribution_set;
 pub mod distribution_set_type;
 pub mod ds_metadata;

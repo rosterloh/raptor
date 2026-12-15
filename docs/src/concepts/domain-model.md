@@ -17,7 +17,7 @@ SoftwareModuleType        DistributionSetType
    content-addressed  TargetAttribute  ActionStatus
                                         (+ messages)
               Rollout ──< RolloutGroup >── RolloutTargetGroup
-              TargetFilter (optional auto-assign DS)
+              TargetFilter ──? AutoAssignment ──> DistributionSet
 ```
 
 ## Core entities
@@ -51,8 +51,10 @@ SoftwareModuleType        DistributionSetType
 
 ## Target filters
 
-- **TargetFilter** — a saved FIQL query with an optional attached auto-assign
-  distribution set and action type. Drives
+- **TargetFilter** — a saved FIQL query.
+- **AutoAssignment** — a FIQL query and distribution set assigned to every
+  matching target, with an approval gate and start/pause/resume. A filter's
+  auto-assign DS is an auto-assignment linked to it. See
   [auto-assignment](../guides/target-filters.md).
 
 ## Seeded types

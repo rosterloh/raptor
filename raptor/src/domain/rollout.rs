@@ -279,6 +279,7 @@ async fn schedule_target(
         r.forced_time,
         None,
         None,
+        true,
     )
     .await?;
     if let Some(action_id) = res.action_id {

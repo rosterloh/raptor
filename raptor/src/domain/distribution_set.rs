@@ -7,7 +7,6 @@
 
 use crate::entity::{
     action, distribution_set, ds_metadata, ds_module, ds_tag_assignment, rollout, target,
-    target_filter,
 };
 use crate::error::AppError;
 use crate::state::AppState;
@@ -68,18 +67,9 @@ pub async fn invalidate(
     am.updated_at = Set(now_ms());
     am.update(&st.db).await?;
 
-    // 2. Detach auto-assignments that point at this set.
-    for f in target_filter::Entity::find()
-        .filter(target_filter::Column::AutoAssignDsId.eq(id))
-        .all(&st.db)
-        .await?
-    {
-        let mut fm: target_filter::ActiveModel = f.into();
-        fm.auto_assign_ds_id = Set(None);
-        fm.auto_assign_action_type = Set(None);
-        fm.updated_at = Set(now_ms());
-        fm.update(&st.db).await?;
-    }
+    // 2. Delete auto-assignments that use this set (hawkBit's
+    //    `cancelAutoAssignmentForDistributionSet`).
+    crate::domain::auto_assignment::delete_for_ds(&st.db, id).await?;
 
     // 3. Optionally stop rollouts deploying this set. "stopped" is terminal —
     //    the evaluator only advances "running" rollouts.
@@ -188,20 +178,9 @@ pub async fn delete_rows(
         tm.update(txn).await?;
     }
 
-    // Retirement invalidated first, which detached these; a manual delete
+    // Retirement invalidated first, which deleted these; a manual delete
     // did not.
-    target_filter::Entity::update_many()
-        .col_expr(
-            target_filter::Column::AutoAssignDsId,
-            sea_orm::sea_query::Expr::value(Option::<i64>::None),
-        )
-        .col_expr(
-            target_filter::Column::AutoAssignActionType,
-            sea_orm::sea_query::Expr::value(Option::<String>::None),
-        )
-        .filter(target_filter::Column::AutoAssignDsId.eq(id))
-        .exec(txn)
-        .await?;
+    crate::domain::auto_assignment::delete_for_ds(txn, id).await?;
 
     // The set's own rows, remembering its modules for the orphan check.
     let module_ids: Vec<i64> = ds_module::Entity::find()

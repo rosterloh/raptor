@@ -8,6 +8,7 @@
 pub mod action_status_codes;
 pub mod actions;
 pub mod artifacts;
+pub mod auto_assignments;
 pub mod distribution_sets;
 pub mod events;
 pub mod login;
@@ -106,6 +107,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(action_status_codes::routes())
         .merge(rollouts::routes())
         .merge(target_filters::routes())
+        .merge(auto_assignments::routes())
         .merge(tags::routes())
         .merge(system::routes())
         .merge(events::routes())

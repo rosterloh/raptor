@@ -671,6 +671,46 @@ fn user_shapes() {
     }));
 }
 
+/// hawkBit's `MgmtAutoAssignmentResponseBody` example, minus the audit fields
+/// raptor does not track. Here the decider is `approvalDecidedBy`, unlike
+/// rollouts' `approveDecidedBy`.
+#[test]
+fn auto_assignment_shape() {
+    round_trip::<AutoAssignmentRest>(json!({
+        "id": 3, "name": "filterName", "description": "all pending targets",
+        "targetFilterQuery": "name==*", "distributionSetId": 6,
+        "status": "approval_denied", "startAt": 1682408570791_i64,
+        "actionType": "forced", "weight": 400, "confirmationRequired": true,
+        "approvalDecidedBy": "admin", "approvalRemark": "not this week",
+        "createdAt": 1, "lastModifiedAt": 2,
+        "_links": {"self": {"href": "http://x/rest/v1/autoassignments/3"}}
+    }));
+}
+
+#[test]
+fn auto_assignment_optional_fields_absent() {
+    round_trip::<AutoAssignmentRest>(json!({
+        "id": 3, "name": "a", "targetFilterQuery": "name==*",
+        "distributionSetId": 6, "status": "ready", "actionType": "soft",
+        "confirmationRequired": false, "createdAt": 1, "lastModifiedAt": 2,
+        "_links": {}
+    }));
+}
+
+#[test]
+fn auto_assignment_request_shapes() {
+    round_trip::<AutoAssignmentCreate>(json!({
+        "name": "a", "description": "d", "targetFilterQuery": "name==*",
+        "distributionSetId": 6, "startAt": 5, "actionType": "downloadonly",
+        "weight": 400, "confirmationRequired": false
+    }));
+    round_trip::<AutoAssignmentCreate>(json!({
+        "name": "a", "targetFilterQuery": "name==*", "distributionSetId": 6
+    }));
+    round_trip::<AutoAssignmentUpdate>(json!({"name": "b", "description": "d"}));
+    round_trip::<AutoAssignmentUpdate>(json!({}));
+}
+
 #[test]
 fn action_status_code_shapes() {
     round_trip::<ActionStatusCodeRest>(json!({

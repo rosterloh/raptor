@@ -145,7 +145,9 @@ hawkBit's values. See
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/distributionsets` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsets/{id}` | get / update / delete |
-| `POST` | `/rest/v1/distributionsets/{id}/invalidate` | invalidate (stops rollouts / auto-assign, cancels actions) |
+| `POST` | `/rest/v1/distributionsets/{id}/invalidate` | invalidate (stops rollouts, deletes its auto-assignments, cancels actions) |
+| `GET` | `/rest/v1/distributionsets/{id}/autoAssignments` | its auto-assignments (paging/sort/FIQL) |
+| `GET` | `/rest/v1/distributionsets/{id}/autoAssignTargetFilters` | target filters whose auto-assignment uses it (deprecated in hawkBit 1.2) |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/assignedSM` | add / list modules |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/metadata` | create (JSON array) / list metadata |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsets/{id}/metadata/{key}` | get / update / delete one entry |
@@ -347,7 +349,26 @@ rollout's `rollout` events plus `action` events whose `rolloutId` matches. Each 
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/targetfilters` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/targetfilters/{id}` | get / update / delete |
-| `GET` / `POST` / `DELETE` | `/rest/v1/targetfilters/{id}/autoAssignDS` | read / attach / detach auto-assign DS |
+| `GET` / `POST` / `DELETE` | `/rest/v1/targetfilters/{id}/autoAssignDS` | read / attach / detach auto-assign DS (deprecated in hawkBit 1.2; backed by the filter's auto-assignment) |
+
+## Auto-assignments
+
+hawkBit 1.2.0's `MgmtAutoAssignmentResource`. Statuses: `waiting_for_approval`,
+`approval_denied`, `ready`, `paused`, `running`. FIQL/sort fields: `id`,
+`name`, `status`, `actionType`, `approvalDecidedBy`, `distributionSet.id`,
+`createdAt`, `lastModifiedAt`.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` / `GET` | `/rest/v1/autoassignments` | create (`201`) / list |
+| `GET` / `PUT` / `DELETE` | `/rest/v1/autoassignments/{id}` | get / update `name` and `description` only / delete (`204`) |
+| `POST` | `/rest/v1/autoassignments/{id}/approve` | `waiting_for_approval` → `ready`; optional `?remark=`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/deny` | `waiting_for_approval` → `approval_denied`; optional `?remark=`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/start` | `ready` → `running`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/pause` | `running` → `paused`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/resume` | `paused` → `running`; `204` |
+
+A lifecycle call from the wrong status is `409`, as in hawkBit.
 
 ## Common status codes
 

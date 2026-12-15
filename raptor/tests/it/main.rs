@@ -20,6 +20,7 @@ mod mgmt_action_status_codes;
 mod mgmt_action_types;
 mod mgmt_artifacts;
 mod mgmt_assignment;
+mod mgmt_auto_assignments;
 mod mgmt_distribution_sets;
 mod mgmt_ds_invalidate;
 mod mgmt_events;

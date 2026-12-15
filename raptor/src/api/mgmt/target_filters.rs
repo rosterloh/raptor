@@ -1,11 +1,13 @@
 //! Saved target filter CRUD (`/rest/v1/targetfilters`) and the
-//! `autoAssignDS` sub-resource that links a filter to an auto-assigned
-//! distribution set.
+//! `autoAssignDS` sub-resource, which hawkBit 1.2.0 deprecated in favour of
+//! `/rest/v1/autoassignments` and which now reads and writes the filter's
+//! linked auto-assignment.
 
 use super::MgmtBase;
 use crate::api::mgmt::actions::ds_rest_for;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
-use crate::entity::{distribution_set, target_filter};
+use crate::domain::auto_assignment as aa;
+use crate::entity::{auto_assignment, distribution_set, target_filter};
 use crate::error::AppError;
 use crate::state::AppState;
 use crate::util::now_ms;
@@ -46,11 +48,14 @@ fn fiql_map(f: &str) -> Option<target_filter::Column> {
 }
 
 /// Compiles a FIQL query over target filters, including their auto-assign set
-/// (`autoAssignDistributionSet.id==3`). hawkBit offers only `id`, `name` and
-/// `version` there, not the type.
+/// (`autoAssignDistributionSet.id==3`), via the linked auto-assignment. hawkBit
+/// offers only `id`, `name` and `version` there, not the type.
 fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
+    use crate::fiql::Op;
+    use sea_orm::ExprTrait;
+    use sea_orm::sea_query::{Expr as SqlExpr, Query as SqlQuery};
     let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
-    let virtual_field = |field: &str, op: &crate::fiql::Op, values: &[String]| {
+    let virtual_field = |field: &str, op: &Op, values: &[String]| {
         const PREFIX: &str = "autoassigndistributionset";
         if field
             .to_ascii_lowercase()
@@ -58,22 +63,43 @@ fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
         {
             return None;
         }
-        let fk = sea_orm::sea_query::Expr::col((
-            target_filter::Entity,
-            target_filter::Column::AutoAssignDsId,
-        ));
-        super::distribution_sets::ds_ref_field(PREFIX, fk, field, op, values)
+        // Negations also match filters with no auto-assignment, as hawkBit's left join.
+        let (positive, op) = match op {
+            Op::Ne => (false, Op::Eq),
+            Op::Out => (false, Op::In),
+            op => (true, *op),
+        };
+        let fk = SqlExpr::col((auto_assignment::Entity, auto_assignment::Column::DsId));
+        let pred = super::distribution_sets::ds_ref_field(PREFIX, fk, field, &op, values)?;
+        Some(pred.map(|pred| {
+            let linked = SqlQuery::select()
+                .column(auto_assignment::Column::TargetFilterId)
+                .from(auto_assignment::Entity)
+                .and_where(auto_assignment::Column::TargetFilterId.is_not_null())
+                .and_where(pred)
+                .to_owned();
+            let id = SqlExpr::col((target_filter::Entity, target_filter::Column::Id));
+            if positive {
+                id.in_subquery(linked)
+            } else {
+                id.not_in_subquery(linked)
+            }
+        }))
     };
     crate::fiql::to_condition_ext(&expr, &fiql_map, &virtual_field)
 }
 
-pub fn filter_rest(f: &target_filter::Model, base: &str) -> TargetFilterRest {
+pub fn filter_rest(
+    f: &target_filter::Model,
+    linked: Option<&auto_assignment::Model>,
+    base: &str,
+) -> TargetFilterRest {
     TargetFilterRest {
         id: f.id,
         name: f.name.clone(),
         query: f.query.clone(),
-        auto_assign_distribution_set: f.auto_assign_ds_id,
-        auto_assign_action_type: f.auto_assign_action_type.clone(),
+        auto_assign_distribution_set: linked.map(|a| a.ds_id),
+        auto_assign_action_type: linked.map(|a| a.action_type.clone()),
         created_at: f.created_at,
         last_modified_at: f.updated_at,
         links: serde_json::json!({
@@ -126,7 +152,7 @@ pub async fn create(
     }
     .insert(&st.db)
     .await?;
-    Ok((StatusCode::CREATED, Json(filter_rest(&f, &base))))
+    Ok((StatusCode::CREATED, Json(filter_rest(&f, None, &base))))
 }
 
 pub async fn list(
@@ -140,8 +166,11 @@ pub async fn list(
     }
     sel = apply_sort(sel, &p.sort, &fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
+    let linked = aa::linked_many(&st, rows.iter().map(|f| f.id).collect()).await?;
     Ok(Json(Paged::new(
-        rows.iter().map(|f| filter_rest(f, &base)).collect(),
+        rows.iter()
+            .map(|f| filter_rest(f, linked.get(&f.id), &base))
+            .collect(),
         total,
     )))
 }
@@ -152,7 +181,8 @@ pub async fn get_one(
     Path(id): Path<i64>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
     let f = find(&st, id).await?;
-    Ok(Json(filter_rest(&f, &base)))
+    let linked = aa::linked(&st, f.id).await?;
+    Ok(Json(filter_rest(&f, linked.as_ref(), &base)))
 }
 
 pub async fn update(
@@ -161,18 +191,25 @@ pub async fn update(
     Path(id): Path<i64>,
     Json(u): Json<TargetFilterUpdate>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
-    let f = find(&st, id).await?;
-    let mut am: target_filter::ActiveModel = f.into();
+    let old = find(&st, id).await?;
+    if let Some(query) = &u.query {
+        validate_query(query)?;
+    }
+    if let Some(name) = &u.name {
+        aa::check_filter_rename(&st, id, name).await?;
+    }
+    let mut am: target_filter::ActiveModel = old.clone().into();
     if let Some(name) = u.name {
         am.name = Set(name);
     }
     if let Some(query) = u.query {
-        validate_query(&query)?;
         am.query = Set(query);
     }
     am.updated_at = Set(now_ms());
     let f = am.update(&st.db).await?;
-    Ok(Json(filter_rest(&f, &base)))
+    aa::follow_filter_update(&st, &old, &f).await?;
+    let linked = aa::linked(&st, f.id).await?;
+    Ok(Json(filter_rest(&f, linked.as_ref(), &base)))
 }
 
 pub async fn delete(
@@ -180,6 +217,7 @@ pub async fn delete(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
     let f = find(&st, id).await?;
+    aa::delete_for_filter(&st, f.id).await?;
     f.delete(&st.db).await?;
     Ok(StatusCode::OK)
 }
@@ -190,7 +228,8 @@ pub async fn get_auto_assign(
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
     let f = find(&st, id).await?;
-    match ds_rest_for(&st, f.auto_assign_ds_id, &base).await? {
+    let ds_id = aa::linked(&st, f.id).await?.map(|a| a.ds_id);
+    match ds_rest_for(&st, ds_id, &base).await? {
         Some(v) => Ok(Json(v).into_response()),
         None => Ok(StatusCode::NO_CONTENT.into_response()),
     }
@@ -221,14 +260,10 @@ pub async fn set_auto_assign(
             )));
         }
     };
-    let mut am: target_filter::ActiveModel = f.into();
-    am.auto_assign_ds_id = Set(Some(ds.id));
-    am.auto_assign_action_type = Set(Some(action_type.into()));
-    am.updated_at = Set(now_ms());
-    let f = am.update(&st.db).await?;
-    // Assign to every currently matching target immediately (hawkBit semantics).
-    crate::domain::target_filter::run_auto_assign(&st, &f).await?;
-    Ok(Json(filter_rest(&f, &base)))
+    // Assigns to every currently matching target immediately, unless the
+    // approval gate holds it back.
+    let linked = aa::replace_for_filter(&st, &f, ds.id, action_type).await?;
+    Ok(Json(filter_rest(&f, Some(&linked), &base)))
 }
 
 pub async fn delete_auto_assign(
@@ -237,10 +272,6 @@ pub async fn delete_auto_assign(
     Path(id): Path<i64>,
 ) -> Result<Json<TargetFilterRest>, AppError> {
     let f = find(&st, id).await?;
-    let mut am: target_filter::ActiveModel = f.into();
-    am.auto_assign_ds_id = Set(None);
-    am.auto_assign_action_type = Set(None);
-    am.updated_at = Set(now_ms());
-    let f = am.update(&st.db).await?;
-    Ok(Json(filter_rest(&f, &base)))
+    aa::delete_for_filter(&st, f.id).await?;
+    Ok(Json(filter_rest(&f, None, &base)))
 }
