@@ -117,7 +117,14 @@ pub async fn invalidate(
             aam.active = Set(false);
             aam.updated_at = Set(now_ms());
             aam.update(&st.db).await?;
-            crate::domain::deployment::add_action_status(st, &a, "canceled", &reason).await?;
+            crate::domain::deployment::add_action_status(
+                st,
+                &a,
+                "canceled",
+                st.cfg.action_status_codes.canceled,
+                &reason,
+            )
+            .await?;
             // Reset the target so it isn't left "pending" forever.
             if let Some(t) = target::Entity::find_by_id(target_id).one(&st.db).await? {
                 crate::domain::deployment::revert_to_installed(&st.db, &t).await?;
@@ -128,7 +135,14 @@ pub async fn invalidate(
             aam.status = Set("canceling".into());
             aam.updated_at = Set(now_ms());
             aam.update(&st.db).await?;
-            crate::domain::deployment::add_action_status(st, &a, "canceling", &reason).await?;
+            crate::domain::deployment::add_action_status(
+                st,
+                &a,
+                "canceling",
+                st.cfg.action_status_codes.canceling,
+                &reason,
+            )
+            .await?;
         }
     }
     Ok(())

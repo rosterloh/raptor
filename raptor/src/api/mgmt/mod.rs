@@ -5,6 +5,7 @@
 //! module doc. `/{tenant}/rest/...` (hawkBit 1.2.1) reaches the same routes
 //! through [`tenant_alias`].
 
+pub mod action_status_codes;
 pub mod actions;
 pub mod artifacts;
 pub mod distribution_sets;
@@ -102,6 +103,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(targets::routes())
         .merge(distribution_sets::routes())
         .merge(actions::routes())
+        .merge(action_status_codes::routes())
         .merge(rollouts::routes())
         .merge(target_filters::routes())
         .merge(tags::routes())

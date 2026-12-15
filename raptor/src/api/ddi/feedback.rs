@@ -91,6 +91,7 @@ pub async fn cancel_action(
     if !a.active || a.status != "canceling" {
         return Err(AppError::NotFound("cancel action"));
     }
+    crate::domain::deployment::record_retrieved(&st, &a).await?;
     Ok(Json(
         json!({"id": a.id.to_string(), "cancelAction": {"stopId": a.id.to_string()}}),
     ))
