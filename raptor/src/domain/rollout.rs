@@ -454,6 +454,7 @@ pub async fn stop_rollout(st: &AppState, r: rollout::Model) -> Result<rollout::M
             st,
             &a,
             "canceling",
+            st.cfg.action_status_codes.canceling,
             &["rollout stopped".into()],
         )
         .await?;
@@ -526,6 +527,7 @@ pub async fn delete_rollout(st: &AppState, r: rollout::Model) -> Result<(), AppE
                 st,
                 &a,
                 "canceled",
+                st.cfg.action_status_codes.canceled,
                 &["rollout deleted".into()],
             )
             .await?;

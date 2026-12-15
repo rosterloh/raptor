@@ -113,6 +113,11 @@ password_hash = "REPLACE_WITH_ARGON2_HASH"
 # max_rollout_groups_per_rollout = 500
 # max_targets_per_rollout_group = 20000
 
+# Record an MCUboot image's version and signing-key hash as module metadata
+# (mcuboot.version, mcuboot.keyhash) on upload. Off by default.
+# [artifacts]
+# inspect_mcuboot = true
+
 # Automatic deletion of closed actions and their status history. Off by default.
 # [cleanup]
 # enabled = true

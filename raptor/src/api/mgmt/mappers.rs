@@ -147,3 +147,21 @@ pub fn auto_assignment_rest(
         links,
     }
 }
+
+/// Out-of-range stored levels can't come from the API; they clamp rather than panic.
+pub fn action_status_code_rest(
+    c: &crate::entity::action_status_code::Model,
+    base: &str,
+) -> raptor_api_types::ActionStatusCodeRest {
+    use raptor_api_types::ActionStatusCodeSeverity as S;
+    raptor_api_types::ActionStatusCodeRest {
+        id: c.id,
+        code: c.code,
+        name: c.name.clone(),
+        description: c.description.clone(),
+        severity: S::ALL[c.severity.clamp(0, S::ALL.len() as i32 - 1) as usize],
+        created_at: c.created_at,
+        last_modified_at: c.updated_at,
+        links: json!({"self": {"href": format!("{base}/rest/v1/action-status-codes/{}", c.id)}}),
+    }
+}

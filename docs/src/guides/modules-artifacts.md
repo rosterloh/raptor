@@ -36,6 +36,51 @@ hold by `[quota] max_artifacts_per_software_module` (default 50) — exceeding i
 is a `429`. See the
 [Configuration Reference](../reference/configuration.md#quota--per-entity-growth-caps).
 
+## MCUboot images: signing key and version
+
+With [`[artifacts] inspect_mcuboot = true`](../reference/configuration.md#artifacts--artifact-inspection),
+when an uploaded artifact is a signed MCUboot image (the `zephyr.signed.bin`
+that `west build` or `imgtool sign` produces), raptor reads its header and TLV
+area and records two entries in the module's
+[metadata](../reference/management-api.md#software-modules--artifacts):
+
+| Key | Value |
+|---|---|
+| `mcuboot.keyhash` | lowercase hex of the `KEYHASH` TLV: the signing public key hashed with the image's hash algorithm (SHA-256 by default; SHA-384 or SHA-512 for an image signed with `--sha 384` or `--sha 512`) |
+| `mcuboot.version` | the header's image version, `major.minor.revision+build` |
+
+An image signed with `imgtool sign --public-key-format full` carries the whole
+public key instead; raptor hashes it with the image's hash algorithm, which
+gives the value `KEYHASH` would have held. An image with a `PUBKEY` but no
+SHA-256, SHA-384 or SHA-512 hash TLV records no `mcuboot.keyhash`. An unsigned
+image records only `mcuboot.version`.
+
+`raptorctl module get` and `ds get` and the console's module and
+distribution-set pages show the key hash, so you can see which key signed a
+release without downloading it and running `imgtool verify`. It is
+informational only: raptor does not verify the signature. To get the hash of a
+key to compare with, hash its raw public key with the image's algorithm
+(`sha384sum` or `sha512sum` for `--sha 384` or `--sha 512` images;
+`imgtool getpubhash` is always SHA-256):
+
+```bash
+imgtool getpub -k root-ed25519.pem -e raw -o key.pub && sha256sum key.pub
+```
+
+- Off by default: without the key, uploads read nothing back and record no
+  `mcuboot.*` entries.
+- Anything else — a rootfs, a `.swu`, a truncated or big-endian image — records
+  nothing, and the upload succeeds as before.
+- Each MCUboot upload overwrites both entries, including values set by hand, so
+  a module holding several images shows the last one uploaded. An unsigned
+  image removes `mcuboot.keyhash`.
+- Deleting the artifact leaves the entries; delete them through the metadata
+  API if they no longer apply.
+- The entries count towards `[quota] max_metadata_entries_per_software_module`.
+  When the module is full, raptor logs a warning and skips them; the upload
+  still succeeds.
+- `targetVisible` is `false`, so devices don't see them.
+
 ## Content-addressed storage
 
 Blobs are stored **once per SHA-256**, laid out git-object-style:

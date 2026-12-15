@@ -72,9 +72,9 @@ $ raptorctl target list --json | jq '.content[].controllerId'
 | `tag list/create/delete [--ds]` | tag CRUD (target tags, or `--ds` for set tags) |
 | `target assign <cid> --ds <id> [--force ...]` | assign a distribution set |
 | `target actions <cid>` | a target's action history |
-| `module list/create/delete` | software module CRUD (delete is refused while a set references it) |
+| `module list/get/create/delete` | software module CRUD (delete is refused while a set references it); `get` shows the artifacts and, for an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version), the signing-key hash and image version |
 | `artifact upload/list/delete <moduleId>` | artifact management |
-| `ds list/get/create/delete` | distribution set CRUD (delete is refused while any action references it) |
+| `ds list/get/create/delete` | distribution set CRUD (delete is refused while any action references it); `get` adds a `signing key` line per MCUboot module |
 | `ds invalidate <id>` | withdraw a set so it can no longer be deployed |
 | `ds tag add\|rm <id> <tag>` | tag/untag a distribution set |
 | `publish <file> --version <v>` | module + artifact + distribution set in one call |

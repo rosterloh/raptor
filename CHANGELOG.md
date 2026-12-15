@@ -29,6 +29,19 @@ decisions.
 - Opt-in `[ddi] version_attribute`: a device-reported running version is
   checked against its installed set; a mismatch shows as `versionMismatch`, in
   the console and `raptorctl`, and holds rollout groups (#219)
+- Opt-in `[artifacts] inspect_mcuboot`: a signed MCUboot artifact records its
+  signing-key hash and image version as module metadata (`mcuboot.keyhash`,
+  `mcuboot.version`), shown by the new `raptorctl module get`, `ds get` and the
+  console (#198)
+- Action status code catalogue at `/rest/v1/action-status-codes` (hawkBit
+  1.2.1): name, description and severity per code, and `/undocumented` for
+  reported codes without an entry; opt-in `[action_status_codes]` puts codes on
+  server-written statuses, reported as `action.status.code.*` (#217)
+- FIQL sub-entity fields as in hawkBit 1.2: `tag.id`/`tag.name`,
+  `assignedDS.`/`installedDS.` and action/rollout `distributionSet.`
+  `id`/`name`/`version`/`type`, DS `type`, and target filter
+  `autoAssignDistributionSet.`; `tag` still means the name and `type` the key
+  (#213)
 - hawkBit 1.2.0 `/rest/v1/autoassignments`: CRUD, approve/deny, start/pause/
   resume and `distributionsets/{id}/autoAssignments`; opt-in
   `auto_assignment_approval_enabled`. `targetfilters/{id}/autoAssignDS` and the

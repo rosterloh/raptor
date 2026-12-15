@@ -5,6 +5,7 @@
 //!
 //! Compiles to wasm32: serde/serde_json only, no other dependencies.
 
+mod action_status_codes;
 mod actions;
 mod auto_assignments;
 mod common;
@@ -18,6 +19,7 @@ mod target_filters;
 mod targets;
 mod users;
 
+pub use action_status_codes::*;
 pub use actions::*;
 pub use auto_assignments::*;
 pub use common::*;

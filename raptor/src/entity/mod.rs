@@ -3,6 +3,7 @@
 
 pub mod action;
 pub mod action_status;
+pub mod action_status_code;
 pub mod action_status_message;
 pub mod artifact;
 pub mod auto_assignment;

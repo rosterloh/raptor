@@ -2,12 +2,51 @@ use super::ListArgs;
 use crate::client::Client;
 use crate::hash::sha256_file;
 use anyhow::{Result, bail};
-use raptor_api_types::{ArtifactRest, PagedList, SmCreate, SmRest};
+use raptor_api_types::{ArtifactRest, MetadataRest, PagedList, SmCreate, SmRest};
 use std::path::Path;
 
 pub async fn list(c: &Client, args: &ListArgs) -> Result<PagedList<SmRest>> {
     c.get(&format!("/rest/v1/softwaremodules{}", args.query_string()))
         .await
+}
+
+pub async fn get(c: &Client, module_id: i64) -> Result<SmRest> {
+    c.get(&format!("/rest/v1/softwaremodules/{module_id}"))
+        .await
+}
+
+/// MCUboot details the server records as module metadata when an artifact is
+/// a signed MCUboot image (#198).
+#[derive(Debug, Default, PartialEq)]
+pub struct Mcuboot {
+    pub keyhash: Option<String>,
+    pub version: Option<String>,
+}
+
+impl Mcuboot {
+    pub fn from_metadata(entries: &[MetadataRest]) -> Self {
+        let find = |key: &str| {
+            entries
+                .iter()
+                .find(|m| m.key == key)
+                .map(|m| m.value.clone())
+        };
+        Self {
+            keyhash: find("mcuboot.keyhash"),
+            version: find("mcuboot.version"),
+        }
+    }
+}
+
+// shortcut: one page of 1000 entries, 10x the default per-module metadata
+// quota; page through if an operator raises the quota past it.
+pub async fn mcuboot(c: &Client, module_id: i64) -> Result<Mcuboot> {
+    let page: PagedList<MetadataRest> = c
+        .get(&format!(
+            "/rest/v1/softwaremodules/{module_id}/metadata?limit=1000"
+        ))
+        .await?;
+    Ok(Mcuboot::from_metadata(&page.content))
 }
 
 pub async fn create(c: &Client, body: &SmCreate) -> Result<SmRest> {

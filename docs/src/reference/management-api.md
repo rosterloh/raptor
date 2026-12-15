@@ -133,7 +133,7 @@ hawkBit's values. See
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/softwaremodules` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/softwaremodules/{id}` | get / update / delete (`409` if the module belongs to a distribution set) |
-| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character) / list |
+| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character; with `[artifacts] inspect_mcuboot`, a signed MCUboot image also sets the module's `mcuboot.keyhash` and `mcuboot.version` [metadata](../guides/modules-artifacts.md#mcuboot-images-signing-key-and-version)) / list |
 | `GET` / `DELETE` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}` | get / delete |
 | `GET` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}/download` | download |
 | `POST` / `GET` | `/rest/v1/softwaremodules/{id}/metadata` | create (JSON array) / list metadata |
@@ -172,8 +172,10 @@ As in hawkBit, an action also carries `lastStatusCode`, the `status.code` of
 the device's last feedback report (cleared by a report without one), and
 `externalRef`, whatever the assignment request passed. Each entry of an
 action's status history carries the `code` it was reported with. All three are
-omitted when unset. Action FIQL accepts `lastStatusCode==` and `externalRef==`
-alongside `id`, `active`, `detailStatus`, `createdAt` and `lastModifiedAt`.
+omitted when unset. Action FIQL accepts `lastStatusCode==`, `externalRef==` and
+the deployed set's `distributionSet.id`/`.name`/`.version`/`.type` alongside
+`id`, `active`, `detailStatus`, `createdAt` and `lastModifiedAt` (see
+[Filtering with FIQL](../guides/fiql.md#referenced-distribution-sets)).
 
 ### Scoping statistics to a filter
 
@@ -193,6 +195,35 @@ The catalogue and action counters (`totalDistributionSets`,
 fleet-wide whether or not `q` is set: scoping "how many distribution sets exist"
 to a set of targets has no meaning, and reporting them as `0` would read as
 missing data. An unparseable or unknown-field query returns `400`.
+
+## Action status codes
+
+A per-tenant catalogue naming the numeric `status.code`s devices report, as in
+hawkBit 1.2.1. Codes and statuses are linked by value only: feedback with a code
+that has no entry is still accepted, and deleting an entry leaves the history
+alone.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/rest/v1/action-status-codes` | list (paging; FIQL and `sort` on `code`, `name`, `severity`; default `code:ASC`) |
+| `POST` | `/rest/v1/action-status-codes` | create one: `code`, `name`, optional `description`, `severity` (default `INFO`) → `201` |
+| `GET` / `PUT` / `DELETE` | `/rest/v1/action-status-codes/{id}` | get / update (`name`, `description`, `severity`; `code` is fixed) / delete → `204` |
+| `GET` | `/rest/v1/action-status-codes/undocumented` | reported codes with no entry, `[{"code": 100}]`, ascending, paged |
+
+`severity` is one of `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`. Sorting and
+comparisons follow that order, so `q=severity=ge=WARN` finds warnings and
+errors. A `code` already catalogued is `409`; a blank name, or a name over 128 or
+description over 512 characters, is `400`.
+
+```json
+{"id": 1, "code": 1234, "name": "DOWNLOAD_HASH_MISMATCH",
+ "description": "Hash mismatch during download", "severity": "ERROR",
+ "createdAt": 1682408568812, "lastModifiedAt": 1682408568812,
+ "_links": {"self": {"href": "https://raptor.example/rest/v1/action-status-codes/1"}}}
+```
+
+The codes raptor writes on its own statuses are set under
+[`[action_status_codes]`](configuration.md#action_status_codes--server-written-status-codes).
 
 ## Types
 

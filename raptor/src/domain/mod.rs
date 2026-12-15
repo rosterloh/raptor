@@ -2,7 +2,7 @@
 //! assignment/feedback state machine, maintenance-window evaluation, rollout
 //! scheduling/evaluation, auto-assignment, quota enforcement,
 //! distribution-set invalidation, automatic action cleanup, release
-//! retention, and the running-version cross-check.
+//! retention, the running-version cross-check, and MCUboot image inspection.
 //! Kept free of axum types so handlers stay thin wrappers over these functions.
 
 pub mod artifact;
@@ -11,6 +11,7 @@ pub mod cleanup;
 pub mod deployment;
 pub mod distribution_set;
 pub mod maintenance;
+pub mod mcuboot;
 pub mod quota;
 pub mod retention;
 pub mod rollout;
