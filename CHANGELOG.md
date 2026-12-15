@@ -33,6 +33,11 @@ decisions.
   1.2.1): name, description and severity per code, and `/undocumented` for
   reported codes without an entry; opt-in `[action_status_codes]` puts codes on
   server-written statuses, reported as `action.status.code.*` (#217)
+- FIQL sub-entity fields as in hawkBit 1.2: `tag.id`/`tag.name`,
+  `assignedDS.`/`installedDS.` and action/rollout `distributionSet.`
+  `id`/`name`/`version`/`type`, DS `type`, and target filter
+  `autoAssignDistributionSet.`; `tag` still means the name and `type` the key
+  (#213)
 
 ### Changed
 

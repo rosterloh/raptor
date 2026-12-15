@@ -191,6 +191,17 @@ pub(crate) fn tag_op(op: Op) -> Result<(bool, Op), AppError> {
     }
 }
 
+/// The tag column a `tag` field compares: `tag.id`, or the name for `tag.name`
+/// and plain `tag` (hawkBit 1.2.0 keeps the name as the default). hawkBit
+/// matches field names case-insensitively.
+fn tag_column<C>(field: &str, id: C, name: C) -> Option<C> {
+    match field.to_ascii_lowercase().as_str() {
+        "tag" | "tag.name" => Some(name),
+        "tag.id" => Some(id),
+        _ => None,
+    }
+}
+
 pub(crate) fn membership(owner: SqlExpr, owners: SelectStatement, positive: bool) -> SimpleExpr {
     if positive {
         owner.in_subquery(owners)
@@ -199,7 +210,7 @@ pub(crate) fn membership(owner: SqlExpr, owners: SelectStatement, positive: bool
     }
 }
 
-/// Compiles `tag==x` on `/rest/v1/targets` into
+/// Compiles `tag==x` (or `tag.name==x`, `tag.id==3`) on `/rest/v1/targets` into
 /// `target.id IN (SELECT target_id FROM target_tag_assignment
 ///                WHERE tag_id IN (SELECT id FROM target_tag WHERE name = 'x'))`.
 /// Two plain subqueries rather than a join keep the SQL identical on SQLite and
@@ -209,18 +220,12 @@ pub fn target_tag_field(
     op: &Op,
     values: &[String],
 ) -> Option<Result<SimpleExpr, AppError>> {
-    if field != "tag" {
-        return None;
-    }
-    Some(tag_op(*op).and_then(|(positive, name_op)| {
+    let col = tag_column(field, target_tag::Column::Id, target_tag::Column::Name)?;
+    Some(tag_op(*op).and_then(|(positive, cmp_op)| {
         let tag_ids = SqlQuery::select()
             .column(target_tag::Column::Id)
             .from(target_tag::Entity)
-            .and_where(crate::fiql::cmp_expr(
-                target_tag::Column::Name,
-                &name_op,
-                values,
-            )?)
+            .and_where(crate::fiql::cmp_expr(col, &cmp_op, values)?)
             .to_owned();
         let owners = SqlQuery::select()
             .column(target_tag_assignment::Column::TargetId)
@@ -241,18 +246,12 @@ pub fn ds_tag_field(
     op: &Op,
     values: &[String],
 ) -> Option<Result<SimpleExpr, AppError>> {
-    if field != "tag" {
-        return None;
-    }
-    Some(tag_op(*op).and_then(|(positive, name_op)| {
+    let col = tag_column(field, ds_tag::Column::Id, ds_tag::Column::Name)?;
+    Some(tag_op(*op).and_then(|(positive, cmp_op)| {
         let tag_ids = SqlQuery::select()
             .column(ds_tag::Column::Id)
             .from(ds_tag::Entity)
-            .and_where(crate::fiql::cmp_expr(
-                ds_tag::Column::Name,
-                &name_op,
-                values,
-            )?)
+            .and_where(crate::fiql::cmp_expr(col, &cmp_op, values)?)
             .to_owned();
         let owners = SqlQuery::select()
             .column(ds_tag_assignment::Column::DsId)
@@ -935,6 +934,26 @@ mod tests {
         let s = target_sql("tag==beta;updateStatus==in_sync");
         assert!(s.contains("AND"), "{s}");
         assert!(s.contains("\"update_status\") = 'in_sync'"), "{s}");
+    }
+
+    #[test]
+    fn tag_sub_attributes() {
+        // `tag` keeps meaning the name.
+        assert_eq!(target_sql("tag==beta"), target_sql("tag.name==beta"));
+        let s = target_sql("Tag.Id==3");
+        assert!(s.contains("\"target_tag\".\"id\" = 3"), "{s}");
+        assert!(!s.contains("\"target_tag\".\"name\""), "{s}");
+        for bad in ["tag.id==beta", "tag.colour==red"] {
+            let expr = crate::fiql::parse(bad).unwrap();
+            assert!(matches!(
+                crate::fiql::to_condition_ext(
+                    &expr,
+                    &crate::api::mgmt::targets::fiql_map,
+                    &target_tag_field
+                ),
+                Err(AppError::BadRequest(_))
+            ));
+        }
     }
 
     #[test]

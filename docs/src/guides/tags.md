@@ -105,6 +105,9 @@ curl -u admin:pw 'localhost:8088/rest/v1/targets?q=tag=in=(beta,canary)'
 curl -u admin:pw 'localhost:8088/rest/v1/distributionsets?q=tag==qa'
 ```
 
+`tag.id==11` matches by tag id instead, which survives a rename; `tag.name==`
+is the same as `tag==`.
+
 It accepts `==`, `!=`, `=in=` and `=out=` (plus `*` wildcards on the tag name);
 the ordering operators return `400`. Negation applies to the membership rather
 than the name, so `tag!=beta` means "not tagged beta" — a target that also

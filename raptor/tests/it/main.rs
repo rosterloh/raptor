@@ -23,6 +23,7 @@ mod mgmt_assignment;
 mod mgmt_distribution_sets;
 mod mgmt_ds_invalidate;
 mod mgmt_events;
+mod mgmt_fiql_sub_entities;
 mod mgmt_login;
 mod mgmt_maintenance_window;
 mod mgmt_metadata;

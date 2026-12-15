@@ -170,8 +170,10 @@ As in hawkBit, an action also carries `lastStatusCode`, the `status.code` of
 the device's last feedback report (cleared by a report without one), and
 `externalRef`, whatever the assignment request passed. Each entry of an
 action's status history carries the `code` it was reported with. All three are
-omitted when unset. Action FIQL accepts `lastStatusCode==` and `externalRef==`
-alongside `id`, `active`, `detailStatus`, `createdAt` and `lastModifiedAt`.
+omitted when unset. Action FIQL accepts `lastStatusCode==`, `externalRef==` and
+the deployed set's `distributionSet.id`/`.name`/`.version`/`.type` alongside
+`id`, `active`, `detailStatus`, `createdAt` and `lastModifiedAt` (see
+[Filtering with FIQL](../guides/fiql.md#referenced-distribution-sets)).
 
 ### Scoping statistics to a filter
 
