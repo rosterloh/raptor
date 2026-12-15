@@ -26,6 +26,7 @@ mod mgmt_events;
 mod mgmt_fiql_sub_entities;
 mod mgmt_login;
 mod mgmt_maintenance_window;
+mod mgmt_mcuboot;
 mod mgmt_metadata;
 mod mgmt_oidc;
 mod mgmt_quotas;

@@ -140,6 +140,7 @@ pub async fn upload(
         .insert(&st.db)
         .await?;
         st.metrics.bytes_uploaded(a.size.max(0) as u64);
+        crate::domain::mcuboot::record_upload(&st, module_id, &a.sha256, a.size).await;
         return Ok((
             StatusCode::CREATED,
             Json(artifact_rest(&a, module_id, &base)),

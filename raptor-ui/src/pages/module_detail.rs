@@ -18,6 +18,7 @@ pub fn ModuleDetail(id: i64) -> Element {
     let mut uploads = use_signal(Vec::<UploadState>::new);
     let mut confirm_delete = use_signal(|| false);
     let mut next_upload_id = use_signal(|| 0u64);
+    let mut uploaded = use_signal(|| 0u64);
     let nav = use_navigator();
 
     let on_files = move |e: FormEvent| {
@@ -58,6 +59,7 @@ pub fn ModuleDetail(id: i64) -> Element {
                     Ok(()) => {
                         toast_ok(format!("uploaded {name}"));
                         artifacts.restart();
+                        *uploaded.write() += 1;
                     }
                     Err(e) => toast_error(format!("{name}: {e}")),
                 }
@@ -74,7 +76,10 @@ pub fn ModuleDetail(id: i64) -> Element {
         match &*module.read_unchecked() {
             Some(Ok(m)) => rsx! {
                 h1 { class: PAGE_TITLE, "{m.name} {m.version}" }
-                p { class: "mb-4 text-sm text-fg-dim", "type {m.module_type}" }
+                div { class: "mb-4 space-y-1",
+                    p { class: "text-sm text-fg-dim", "type {m.module_type}" }
+                    SigningKey { module_id: id, refresh: uploaded() }
+                }
             },
             Some(Err(e)) => rsx! { p { class: "text-err", "{e}" } },
             None => rsx! { p { class: "text-muted-foreground", "Loading…" } },
@@ -190,5 +195,24 @@ pub fn ModuleDetail(id: i64) -> Element {
                 });
             },
         }
+    }
+}
+
+/// The signing-key hash recorded from the module's MCUboot image (#198);
+/// renders nothing for a module without one. `refresh` changes re-fetch it.
+#[component]
+pub fn SigningKey(module_id: i64, #[props(default)] refresh: u64) -> Element {
+    let key = use_resource(use_reactive!(|module_id, refresh| async move {
+        let _ = refresh;
+        api::module_keyhash(module_id).await
+    }));
+    match &*key.read_unchecked() {
+        Some(Ok(Some(k))) => rsx! {
+            span { class: "text-sm text-fg-dim",
+                "signing key "
+                span { class: "font-mono text-xs break-all", "{k}" }
+            }
+        },
+        _ => rsx! {},
     }
 }

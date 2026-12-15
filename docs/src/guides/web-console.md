@@ -81,7 +81,8 @@ The console surfaces the core read/observe workflow and common actions:
   entity from its detail page, and filter the target and distribution lists by
   tag,
 - distribution sets and detail,
-- software modules and detail,
+- software modules and detail; both detail pages show the signing-key hash of
+  an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version),
 - rollouts and rollout detail,
 - the actions feed,
 - users (admins only).

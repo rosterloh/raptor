@@ -29,6 +29,10 @@ decisions.
 - Opt-in `[ddi] version_attribute`: a device-reported running version is
   checked against its installed set; a mismatch shows as `versionMismatch`, in
   the console and `raptorctl`, and holds rollout groups (#219)
+- Opt-in `[artifacts] inspect_mcuboot`: a signed MCUboot artifact records its
+  signing-key hash and image version as module metadata (`mcuboot.keyhash`,
+  `mcuboot.version`), shown by the new `raptorctl module get`, `ds get` and the
+  console (#198)
 - Action status code catalogue at `/rest/v1/action-status-codes` (hawkBit
   1.2.1): name, description and severity per code, and `/undocumented` for
   reported codes without an entry; opt-in `[action_status_codes]` puts codes on
