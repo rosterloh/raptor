@@ -50,6 +50,11 @@ pub struct Config {
     /// stay directly startable unless an operator asks for the gate.
     #[serde(default)]
     pub rollout_approval_enabled: bool,
+    /// When true, a new auto-assignment lands in `waiting_for_approval` and
+    /// assigns nothing until an operator approves it. hawkBit's
+    /// `auto.assignment.approval.enabled` tenant flag. Off by default.
+    #[serde(default)]
+    pub auto_assignment_approval_enabled: bool,
     /// Per-entity growth caps, mirroring hawkBit's quotas. Every key defaults
     /// to hawkBit's own default, and `0` means unlimited.
     #[serde(default)]
@@ -749,6 +754,7 @@ password_hash = "$argon2id$fake"
             assert_eq!(cfg.mgmt.username, "admin");
             assert_eq!(cfg.tenant, "DEFAULT");
             assert!(!cfg.rollout_approval_enabled);
+            assert!(!cfg.auto_assignment_approval_enabled);
             assert!(!cfg.cleanup.enabled);
             assert_eq!(cfg.cleanup.action_expiry_days, 30);
             assert_eq!(cfg.retention.keep_releases, None);

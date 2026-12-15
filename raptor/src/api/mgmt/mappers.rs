@@ -4,8 +4,8 @@
 //! them from SeaORM entity models.
 
 use crate::auth::principal::Role;
-use crate::entity::{distribution_set, software_module, target, user};
-pub use raptor_api_types::{DsRest, PollStatus, SmRest, TargetRest, UserRest};
+use crate::entity::{auto_assignment, distribution_set, software_module, target, user};
+pub use raptor_api_types::{AutoAssignmentRest, DsRest, PollStatus, SmRest, TargetRest, UserRest};
 use serde_json::json;
 use std::time::Duration;
 
@@ -101,5 +101,49 @@ pub fn user_rest(u: &user::Model, prefix: &str) -> UserRest {
         created_at: u.created_at,
         last_modified_at: u.updated_at,
         links: json!({"self": {"href": format!("{prefix}/rest/v1/users/{}", u.id)}}),
+    }
+}
+
+/// `ds` names the `distributionset` link (`name:version`, as hawkBit); it is
+/// only `None` if the set vanished under a concurrent delete.
+pub fn auto_assignment_rest(
+    a: &auto_assignment::Model,
+    ds: Option<&distribution_set::Model>,
+    base: &str,
+) -> AutoAssignmentRest {
+    use crate::domain::auto_assignment::{PAUSED, READY, RUNNING, WAITING_FOR_APPROVAL};
+    let me = format!("{base}/rest/v1/autoassignments/{}", a.id);
+    let mut links = json!({"self": {"href": me}});
+    let ops: &[&str] = match a.status.as_str() {
+        WAITING_FOR_APPROVAL => &["approve", "deny"],
+        READY => &["start"],
+        RUNNING => &["pause"],
+        PAUSED => &["resume"],
+        _ => &[],
+    };
+    for op in ops {
+        links[*op] = json!({"href": format!("{me}/{op}")});
+    }
+    let mut ds_link = json!({"href": format!("{base}/rest/v1/distributionsets/{}", a.ds_id)});
+    if let Some(ds) = ds {
+        ds_link["name"] = json!(format!("{}:{}", ds.name, ds.version));
+    }
+    links["distributionset"] = ds_link;
+    AutoAssignmentRest {
+        id: a.id,
+        name: a.name.clone(),
+        description: a.description.clone(),
+        target_filter_query: a.query.clone(),
+        distribution_set_id: a.ds_id,
+        status: a.status.clone(),
+        start_at: a.start_at,
+        action_type: a.action_type.clone(),
+        weight: a.weight,
+        confirmation_required: a.confirmation_required,
+        approval_decided_by: a.approval_decided_by.clone(),
+        approval_remark: a.approval_remark.clone(),
+        created_at: a.created_at,
+        last_modified_at: a.updated_at,
+        links,
     }
 }

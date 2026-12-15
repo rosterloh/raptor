@@ -199,6 +199,7 @@ pub const EXTERNAL_REF_MAX_LEN: usize = 512;
 /// `action_type` is validated here rather than at each call site, so no caller
 /// (mgmt assignment, rollout, filter auto-assign) can write an unknown type.
 #[tracing::instrument(skip_all, fields(target_id = target.id, ds_id, action_type))]
+#[allow(clippy::too_many_arguments)]
 pub async fn assign_ds(
     st: &AppState,
     target: &target::Model,
@@ -207,6 +208,7 @@ pub async fn assign_ds(
     forced_time: Option<i64>,
     maintenance: Option<&raptor_api_types::MaintenanceWindowRequest>,
     external_ref: Option<&str>,
+    confirmation_required: bool,
 ) -> Result<AssignResult, AppError> {
     let action_type = parse_action_type(action_type)?;
     if external_ref.is_some_and(|r| r.chars().count() > EXTERNAL_REF_MAX_LEN) {
@@ -273,8 +275,9 @@ pub async fn assign_ds(
         );
     }
     // With the confirmation flow enabled, an assignment waits for confirmation
-    // before becoming an active deployment — unless the target has auto-confirm on.
-    let initial = if st.cfg.ddi.confirmation_flow && !target.auto_confirm {
+    // before becoming an active deployment — unless the target has auto-confirm
+    // on or the assignment opted out (an auto-assignment's `confirmationRequired`).
+    let initial = if st.cfg.ddi.confirmation_flow && confirmation_required && !target.auto_confirm {
         "wait_for_confirmation"
     } else {
         "running"

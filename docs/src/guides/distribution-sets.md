@@ -31,7 +31,7 @@ curl -u admin:pw -X POST localhost:8088/rest/v1/distributionsets/1/assignedSM \
 
 A DS is `complete` when it contains the modules its type requires. **Only complete
 distribution sets can be assigned or deployed** — assigning an incomplete DS (or
-attaching one as a target-filter auto-assignment) returns `400 Bad Request`.
+using one in an auto-assignment) returns `400 Bad Request`.
 
 ```bash
 curl -u admin:pw localhost:8088/rest/v1/distributionsets/1

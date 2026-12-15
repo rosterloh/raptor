@@ -5,7 +5,7 @@ use base64::Engine;
 use migration::{Migrator, MigratorTrait};
 use raptor::config::Config;
 use raptor::state::AppState;
-use sea_orm::{ConnectOptions, ConnectionTrait, Database};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 use serde_json::json;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,31 +106,38 @@ pub async fn setup() -> (Router, AppState) {
 
 /// setup() with the config edited first.
 pub async fn setup_with(edit: impl FnOnce(&mut Config)) -> (Router, AppState) {
+    let db = fresh_db().await;
+    Migrator::up(&db, None).await.unwrap();
+    app_on(db, edit)
+}
+
+/// An empty, unmigrated database: `TEST_DATABASE_URL` (in its own schema on
+/// Postgres) or in-memory SQLite.
+pub async fn fresh_db() -> DatabaseConnection {
     let url = std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite::memory:".into());
-    let db = if url.starts_with("postgres") {
-        // Isolate each test in its own schema so the Postgres suite can run in
-        // parallel — there is no shared `public` schema for concurrent tests to
-        // clobber, so no `--test-threads=1` is needed.
-        let schema = format!(
-            "test_{}_{}",
-            std::process::id(),
-            SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed)
-        );
-        let admin = Database::connect(&url).await.unwrap();
-        admin
-            .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap();
-        let mut opt = ConnectOptions::new(url);
-        opt.set_schema_search_path(schema);
-        let db = Database::connect(opt).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
-    } else {
-        let db = Database::connect(&url).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
-    };
+    if !url.starts_with("postgres") {
+        return Database::connect(&url).await.unwrap();
+    }
+    // Isolate each test in its own schema so the Postgres suite can run in
+    // parallel — there is no shared `public` schema for concurrent tests to
+    // clobber, so no `--test-threads=1` is needed.
+    let schema = format!(
+        "test_{}_{}",
+        std::process::id(),
+        SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let admin = Database::connect(&url).await.unwrap();
+    admin
+        .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        .await
+        .unwrap();
+    let mut opt = ConnectOptions::new(url);
+    opt.set_schema_search_path(schema);
+    Database::connect(opt).await.unwrap()
+}
+
+/// The app over an already-migrated `db`, for tests that seed it first.
+pub fn app_on(db: DatabaseConnection, edit: impl FnOnce(&mut Config)) -> (Router, AppState) {
     // Under target/ so `cargo clean` reaps the directories forgotten below.
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let dir_path = dir.path().to_path_buf();

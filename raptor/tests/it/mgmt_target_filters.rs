@@ -1,7 +1,7 @@
 use crate::common;
 
 use axum::http::StatusCode;
-use raptor::domain::target_filter::auto_assign_all;
+use raptor::domain::auto_assignment::auto_assign_all;
 use raptor::entity::target;
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::json;
@@ -408,7 +408,7 @@ async fn sweep_does_not_reassign_cancelled_ds() {
     let t = raptor::api::mgmt::targets::find_by_cid(&st.db, "dev-7")
         .await
         .unwrap();
-    raptor::domain::target_filter::auto_assign_for_target(&st, &t)
+    raptor::domain::auto_assignment::auto_assign_for_target(&st, &t)
         .await
         .unwrap();
     assert_eq!(assigned_ds_id(&app, "dev-7").await, None);
@@ -614,4 +614,219 @@ async fn sweep_leaves_converged_and_busy_targets_in_the_db() {
         assert_eq!(action_total(&app, &format!("c-busy-{i}")).await, 1);
         assert_eq!(action_total(&app, &format!("c-conv-{i}")).await, 0);
     }
+}
+
+async fn attach(app: &axum::Router, filter: i64, ds: i64) {
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "POST",
+            &format!("/rest/v1/targetfilters/{filter}/autoAssignDS"),
+            Some(json!({"id": ds, "type": "soft"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// The filter's auto-assignment, via the new resource.
+async fn linked(app: &axum::Router) -> Vec<serde_json::Value> {
+    common::body_json(
+        app.clone()
+            .oneshot(common::req("GET", "/rest/v1/autoassignments", None))
+            .await
+            .unwrap(),
+    )
+    .await["content"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+async fn put_filter(app: &axum::Router, id: i64, body: serde_json::Value) -> serde_json::Value {
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "PUT",
+            &format!("/rest/v1/targetfilters/{id}"),
+            Some(body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    common::body_json(resp).await
+}
+
+#[tokio::test]
+async fn auto_assign_ds_is_an_auto_assignment() {
+    let (app, _) = common::setup().await;
+    let ds = complete_ds(&app).await;
+    let f = create_filter(&app, "beta", "controllerId==dev-*").await["id"]
+        .as_i64()
+        .unwrap();
+    attach(&app, f, ds).await;
+    let aas = linked(&app).await;
+    assert_eq!(aas.len(), 1);
+    assert_eq!(aas[0]["name"], "beta");
+    assert_eq!(aas[0]["targetFilterQuery"], "controllerId==dev-*");
+    assert_eq!(aas[0]["distributionSetId"], ds);
+    assert_eq!(aas[0]["actionType"], "soft");
+    assert_eq!(aas[0]["status"], "running");
+
+    // Re-attaching replaces it rather than adding a second.
+    let other = complete_ds_version(&app, "2.0").await;
+    attach(&app, f, other).await;
+    let aas = linked(&app).await;
+    assert_eq!(aas.len(), 1);
+    assert_eq!(aas[0]["distributionSetId"], other);
+
+    // Deleting the auto-assignment detaches the filter.
+    let id = aas[0]["id"].as_i64().unwrap();
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "DELETE",
+            &format!("/rest/v1/autoassignments/{id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let got = common::body_json(
+        app.clone()
+            .oneshot(common::req(
+                "GET",
+                &format!("/rest/v1/targetfilters/{f}"),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(got["autoAssignDistributionSet"].is_null());
+}
+
+/// hawkBit 1.2.0: renaming a filter, or an update that leaves its query alone,
+/// keeps the auto-assignment (id, status) and only renames it.
+#[tokio::test]
+async fn rename_or_same_query_keeps_auto_assignment() {
+    let (app, _) = common::setup().await;
+    let ds = complete_ds(&app).await;
+    let f = create_filter(&app, "beta", "controllerId==dev-*").await["id"]
+        .as_i64()
+        .unwrap();
+    attach(&app, f, ds).await;
+    let id = linked(&app).await[0]["id"].as_i64().unwrap();
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "POST",
+            &format!("/rest/v1/autoassignments/{id}/pause"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let body = put_filter(
+        &app,
+        f,
+        json!({"name": "gamma", "query": "controllerId==dev-*"}),
+    )
+    .await;
+    assert_eq!(body["autoAssignDistributionSet"], ds);
+    let aas = linked(&app).await;
+    assert_eq!(aas.len(), 1);
+    assert_eq!(aas[0]["id"], id);
+    assert_eq!(aas[0]["name"], "gamma");
+    assert_eq!(aas[0]["status"], "paused");
+
+    put_filter(&app, f, json!({})).await;
+    assert_eq!(linked(&app).await[0]["id"], id);
+}
+
+#[tokio::test]
+async fn query_change_recreates_auto_assignment() {
+    let (app, _) = common::setup().await;
+    let ds = complete_ds(&app).await;
+    create_target(&app, "prod-1").await;
+    let f = create_filter(&app, "beta", "controllerId==dev-*").await["id"]
+        .as_i64()
+        .unwrap();
+    attach(&app, f, ds).await;
+    let old = linked(&app).await[0].clone();
+
+    let body = put_filter(&app, f, json!({"query": "controllerId==prod-*"})).await;
+    assert_eq!(body["autoAssignDistributionSet"], ds);
+    let aas = linked(&app).await;
+    assert_eq!(aas.len(), 1);
+    assert_ne!(aas[0]["id"], old["id"]);
+    assert_eq!(aas[0]["name"], "beta");
+    assert_eq!(aas[0]["targetFilterQuery"], "controllerId==prod-*");
+    assert_eq!(aas[0]["actionType"], "soft");
+    assert_eq!(aas[0]["status"], "running");
+    assert_eq!(assigned_ds_id(&app, "prod-1").await, Some(ds));
+}
+
+#[tokio::test]
+async fn rename_onto_a_taken_auto_assignment_name_conflicts() {
+    let (app, _) = common::setup().await;
+    let ds = complete_ds(&app).await;
+    let f = create_filter(&app, "beta", "name==x").await["id"]
+        .as_i64()
+        .unwrap();
+    attach(&app, f, ds).await;
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "POST",
+            "/rest/v1/autoassignments",
+            Some(json!({"name": "taken", "targetFilterQuery": "name==y", "distributionSetId": ds})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "PUT",
+            &format!("/rest/v1/targetfilters/{f}"),
+            Some(json!({"name": "taken"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let got = common::body_json(
+        app.clone()
+            .oneshot(common::req(
+                "GET",
+                &format!("/rest/v1/targetfilters/{f}"),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(got["name"], "beta");
+}
+
+#[tokio::test]
+async fn deleting_filter_deletes_its_auto_assignment() {
+    let (app, _) = common::setup().await;
+    let ds = complete_ds(&app).await;
+    let f = create_filter(&app, "beta", "name==x").await["id"]
+        .as_i64()
+        .unwrap();
+    attach(&app, f, ds).await;
+    let resp = app
+        .clone()
+        .oneshot(common::req(
+            "DELETE",
+            &format!("/rest/v1/targetfilters/{f}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(linked(&app).await.is_empty());
 }

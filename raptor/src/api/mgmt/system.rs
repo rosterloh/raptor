@@ -56,6 +56,10 @@ fn tenant_configs(cfg: &Config) -> BTreeMap<String, TenantConfigValue> {
         "rollout.approval.enabled".into(),
         g(json!(cfg.rollout_approval_enabled)),
     );
+    m.insert(
+        "auto.assignment.approval.enabled".into(),
+        g(json!(cfg.auto_assignment_approval_enabled)),
+    );
     // hawkBit infers "cleanup off" from a negative expiry, so that is what a
     // client polling these keys has to be told when raptor's own `enabled`
     // flag is false — reporting the configured window would read as active.

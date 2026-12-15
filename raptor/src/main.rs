@@ -134,7 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         tracing::error!(error = ?e, "rollout evaluation failed");
                     }
                     if let Err(e) =
-                        raptor::domain::target_filter::auto_assign_all(&eval_state).await
+                        raptor::domain::auto_assignment::auto_assign_all(&eval_state).await
                     {
                         tracing::error!(error = ?e, "auto-assignment sweep failed");
                     }

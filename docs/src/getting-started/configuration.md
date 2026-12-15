@@ -59,7 +59,7 @@ Copy the output into `mgmt.password_hash`.
 
 | Section | Purpose |
 |---|---|
-| top level | `bind`, `database_url`, `artifact_dir`, `max_artifact_size`, `url`, `rollout_eval_interval_secs`, `rollout_approval_enabled` |
+| top level | `bind`, `database_url`, `artifact_dir`, `max_artifact_size`, `url`, `rollout_eval_interval_secs`, `rollout_approval_enabled`, `auto_assignment_approval_enabled` |
 | `[ddi]` | device-facing auth and polling: `anonymous`, `gateway_token`, `polling_interval`, `confirmation_flow` |
 | `[quota]` | per-entity growth caps mirroring hawkBit's; `0` disables one |
 | `[cleanup]` | automatic deletion of old closed actions; off by default |

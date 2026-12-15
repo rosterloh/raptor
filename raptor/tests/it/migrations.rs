@@ -87,3 +87,116 @@ async fn username_is_unique_per_tenant() {
     other.insert(&db).await.unwrap();
     assert_eq!(user::Entity::find().all(&db).await.unwrap().len(), 2);
 }
+
+/// #211: auto-assignments stored on `target_filter` before the upgrade become
+/// `running` auto-assignments, and the old endpoints still report them.
+#[tokio::test]
+async fn filter_auto_assignments_migrate_to_their_own_table() {
+    use crate::common;
+    use axum::http::StatusCode;
+    use sea_orm::ConnectionTrait;
+    use tower::ServiceExt;
+
+    let db = crate::common::fresh_db().await;
+    let before = Migrator::migrations().len() as u32 - 1;
+    Migrator::up(&db, Some(before)).await.unwrap();
+    for sql in [
+        "INSERT INTO distribution_set (id, type_id, name, version, required_migration_step, \
+         complete, invalid, created_at, updated_at) \
+         SELECT 7, id, 'stable', '1.0', FALSE, TRUE, FALSE, 0, 0 FROM distribution_set_type \
+         WHERE key = 'os'",
+        "INSERT INTO target_filter (id, name, query, auto_assign_ds_id, auto_assign_action_type, \
+         created_at, updated_at) VALUES \
+         (1, 'soft-devs', 'controllerId==dev-*', 7, 'soft', 1, 5), \
+         (2, 'legacy', 'name==x', 7, NULL, 1, 6), \
+         (3, 'plain', 'name==y', NULL, NULL, 1, 1)",
+    ] {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    Migrator::up(&db, None).await.unwrap();
+    let (app, st) = common::app_on(db, |_| {});
+
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(common::req("GET", &uri, None)).await.unwrap();
+            let status = resp.status();
+            let body = if status == StatusCode::NO_CONTENT {
+                serde_json::Value::Null
+            } else {
+                common::body_json(resp).await
+            };
+            (status, body)
+        }
+    };
+
+    let (_, list) = get("/rest/v1/autoassignments?sort=name:ASC".into()).await;
+    assert_eq!(list["total"], 2);
+    let legacy = &list["content"][0];
+    assert_eq!(legacy["name"], "legacy");
+    assert_eq!(legacy["actionType"], "forced");
+    let soft = &list["content"][1];
+    assert_eq!(soft["name"], "soft-devs");
+    assert_eq!(soft["targetFilterQuery"], "controllerId==dev-*");
+    assert_eq!(soft["distributionSetId"], 7);
+    assert_eq!(soft["actionType"], "soft");
+    assert_eq!(soft["status"], "running");
+    assert_eq!(soft["confirmationRequired"], true);
+
+    let (_, f) = get("/rest/v1/targetfilters/1".into()).await;
+    assert_eq!(f["autoAssignDistributionSet"], 7);
+    assert_eq!(f["autoAssignActionType"], "soft");
+    let (s, ds) = get("/rest/v1/targetfilters/1/autoAssignDS".into()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ds["id"], 7);
+    let (s, _) = get("/rest/v1/targetfilters/3/autoAssignDS".into()).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, by_ds) = get("/rest/v1/distributionsets/7/autoAssignTargetFilters".into()).await;
+    assert_eq!(by_ds["total"], 2);
+
+    // Migrated rows keep assigning.
+    common::create_target(&app, "dev-1").await;
+    raptor::domain::auto_assignment::auto_assign_all(&st)
+        .await
+        .unwrap();
+    let (_, assigned) = get("/rest/v1/targets/dev-1/assignedDS".into()).await;
+    assert_eq!(assigned["id"], 7);
+}
+
+/// `down` puts filter-linked auto-assignments back on their filters.
+#[tokio::test]
+async fn auto_assignment_migration_down_restores_filter_columns() {
+    use sea_orm::{ConnectionTrait, Statement};
+
+    let db = crate::common::fresh_db().await;
+    Migrator::up(&db, None).await.unwrap();
+    for sql in [
+        "INSERT INTO target_filter (id, name, query, created_at, updated_at) \
+         VALUES (1, 'f', 'name==x', 0, 0), (2, 'g', 'name==y', 0, 0)",
+        "INSERT INTO auto_assignment (name, query, ds_id, action_type, confirmation_required, \
+         status, target_filter_id, created_at, updated_at) \
+         VALUES ('f', 'name==x', 7, 'soft', TRUE, 'paused', 1, 0, 0), \
+         ('standalone', 'name==z', 8, 'forced', TRUE, 'ready', NULL, 0, 0)",
+    ] {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    Migrator::down(&db, Some(1)).await.unwrap();
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT auto_assign_ds_id, auto_assign_action_type FROM target_filter ORDER BY id",
+        ))
+        .await
+        .unwrap();
+    let got: Vec<(Option<i64>, Option<String>)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.try_get("", "auto_assign_ds_id").unwrap(),
+                r.try_get("", "auto_assign_action_type").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(got, [(Some(7), Some("soft".into())), (None, None)]);
+    Migrator::up(&db, None).await.unwrap();
+}

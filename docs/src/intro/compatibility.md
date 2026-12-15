@@ -47,7 +47,7 @@ setups), not a hawkBit 1.x compatibility item — see the [Auth](#auth) table.
 | Actions (per-target and fleet-wide list/filter) | ✅ |
 | Rollouts (create/start/pause/resume/stop/delete, deploy groups) | ✅ |
 | Target filters + auto-assignment | ✅ |
-| Auto-assignments as a separate resource with approve/deny and lifecycle (hawkBit 1.2) | ❌ ([#211](https://github.com/rosterloh/raptor/issues/211)); auto-assignment on target filters still works |
+| Auto-assignments as a separate resource with approve/deny and lifecycle (hawkBit 1.2); `targetfilters/{id}/autoAssignDS` and `distributionsets/{id}/autoAssignTargetFilters` backed by it | ✅ (`weight` stored but has no effect: raptor has no action weights) |
 | `externalRef` on target DS assignment (hawkBit 1.2); raptor has no `distributionsets/{id}/assignedTargets` | ✅ |
 | Action `lastStatusCode` from device `status.code`, `q=lastStatusCode==` | ✅ |
 | Per-target auto-confirm | ✅ |

@@ -88,6 +88,7 @@ pub async fn assign(
             item.forcetime,
             item.maintenance_window.as_ref(),
             item.external_ref.as_deref(),
+            true,
         )
         .await?;
         match r.action_id {

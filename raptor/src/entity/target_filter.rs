@@ -1,4 +1,5 @@
-//! `target_filter`: a saved FIQL query, optionally with an auto-assign distribution set.
+//! `target_filter`: a saved FIQL query. Its auto-assignment, if any, is an
+//! `auto_assignment` row pointing back at it.
 
 use sea_orm::entity::prelude::*;
 
@@ -10,10 +11,6 @@ pub struct Model {
     pub name: String,
     /// FIQL query string evaluated against targets.
     pub query: String,
-    /// When set, targets matching `query` are auto-assigned this distribution set.
-    pub auto_assign_ds_id: Option<i64>,
-    /// Action type for the auto-assignment ("forced" or "soft").
-    pub auto_assign_action_type: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Tenant this row belongs to — see `target::Model::tenant` for the rationale.
