@@ -256,6 +256,7 @@ pub async fn deployment_base(
     let mut am: action::ActiveModel = a.clone().into();
     am.deployment_fetch_count = Set(a.deployment_fetch_count + 1);
     am.update(&st.db).await?;
+    crate::domain::deployment::record_retrieved(&st, &a).await?;
     let base = base_url(&st.cfg, &headers);
     Ok(Json(deployment_json(&st, &cid, &a, &base).await?))
 }

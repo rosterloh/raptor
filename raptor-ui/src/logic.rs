@@ -253,6 +253,8 @@ pub fn status_style(update_status: &str) -> (&'static str, Tone) {
         // Action-status history entries. These are the `execution` values a
         // device reports over DDI, so the set is whatever the client sends.
         "download" => ("download", Tone::Pending),
+        // Server-written when `[action_status_codes] retrieved` is set.
+        "retrieved" => ("retrieved", Tone::Info),
         "downloaded" => ("downloaded", Tone::Pending),
         "proceeding" => ("proceeding", Tone::Pending),
         "resumed" => ("resumed", Tone::Pending),
@@ -657,6 +659,7 @@ mod tests {
         // Device-reported DDI execution values, as they appear in an action's
         // status history.
         assert_eq!(status_style("download").1, Tone::Pending);
+        assert_eq!(status_style("retrieved"), ("retrieved", Tone::Info));
         assert_eq!(status_style("downloaded").1, Tone::Pending);
         assert_eq!(status_style("proceeding").1, Tone::Pending);
         assert_eq!(status_style("rejected").1, Tone::Error);

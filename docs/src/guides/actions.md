@@ -208,6 +208,20 @@ given code can be found fleet-wide:
 curl -u admin:pw 'localhost:8088/rest/v1/actions?q=lastStatusCode==42'
 ```
 
+Give the codes your devices use a name and severity in the catalogue, then list
+the ones reported but not yet catalogued:
+
+```bash
+curl -u admin:pw -X POST localhost:8088/rest/v1/action-status-codes \
+  -H 'Content-Type: application/json' \
+  -d '{"code": 42, "name": "DISK_FULL", "severity": "ERROR"}'
+curl -u admin:pw localhost:8088/rest/v1/action-status-codes/undocumented
+```
+
+raptor can also put a code on the statuses it writes itself (assignment,
+cancellation, retrieval); see
+[`[action_status_codes]`](../reference/configuration.md#action_status_codes--server-written-status-codes).
+
 An assignment may carry your own `externalRef` (up to 512 characters), e.g. a
 CI job id, which is stored on the action and filterable with `q=externalRef==`:
 

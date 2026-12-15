@@ -159,6 +159,51 @@ anyway, and assigning it a current release fixes it. Up to 50 sets are retired
 per sweep, oldest first, so a first sweep over a long history drains over a few
 intervals.
 
+## `[action_status_codes]` — server-written status codes
+
+Codes the server puts on the action statuses it writes itself, for clients
+and dashboards that read `code` / `lastStatusCode` (hawkBit 1.2.1's
+`action.status.code.*` tenant keys). Every key is unset by default, meaning
+no code. An unknown key is rejected at startup, so a typo can't be silently
+ignored. Each is reported on `/rest/v1/system/configs` under its hawkBit name
+(`assigned` as `action.status.code.assigned`, `auto_confirmation` as
+`action.status.code.auto-confirmation`, and so on), `null` when unset.
+
+| Key | Type | Written on |
+|---|---|---|
+| `assigned` | integer | the initial `running` status of an assignment that doesn't wait for confirmation |
+| `wait_for_confirmation` | integer | the initial `wait_for_confirmation` status |
+| `auto_confirmation` | integer | an assignment to a target with auto-confirm on, and waiting actions confirmed when auto-confirm is activated |
+| `canceling` | integer | every server-side cancel request: an operator cancel, a soft DS invalidation, a rollout stop |
+| `canceled` | integer | every server-side close: a force cancel, an action superseded by a new assignment, a forced DS invalidation, a rollout delete |
+| `retrieved` | integer | a `retrieved` status when the device fetches `deploymentBase` or `cancelAction` |
+| `download` | integer | a `download` status when the device downloads a whole artifact |
+| `offline_assigned` | integer | never (see below) |
+| `skipped` | integer | never (see below) |
+
+A written code also becomes the action's `lastStatusCode`, with three
+exceptions taken from hawkBit: `download` never changes it, `retrieved` doesn't
+while the action is canceling, and only the first `retrieved` of an action
+changes it, so a re-fetch after device feedback keeps the device's code.
+
+Unlike hawkBit, raptor writes `retrieved` and `download` statuses **only when
+their code is set**; it never recorded them before, so an existing setup's
+history doesn't change. A device re-fetching the same action adds no
+`retrieved` status while the newest one already is, and a `Range` request
+writes no `download` status. raptor has no offline assignment and creates no
+skipped rollout actions, so `offline_assigned` and `skipped` are accepted and
+reported but never written.
+
+Name and describe the codes your devices report in the
+[action status code catalogue](management-api.md#action-status-codes).
+
+```toml
+[action_status_codes]
+assigned = 1000
+canceling = 1001
+canceled = 1002
+```
+
 ## `[ddi]` — device-facing API
 
 | Key | Type | Default | Description |

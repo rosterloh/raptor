@@ -55,6 +55,7 @@ pub async fn download(
     State(st): State<AppState>,
     Extension(auth): Extension<AuthKind>,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     Path((_tenant, cid, module_id, filename)): Path<(String, String, i64, String)>,
 ) -> Result<Response, AppError> {
     check_entitled(&st, auth, &cid, module_id).await?;
@@ -109,6 +110,14 @@ pub async fn download(
         });
     }
 
+    // hawkBit logs only whole-file downloads; a Range request writes nothing.
+    if let (Some(action_id), None) = (owner, headers.get(header::RANGE)) {
+        // The bytes are still owed to the device; a failed history write isn't its problem.
+        if let Err(e) = crate::domain::deployment::record_download(&st, action_id, uri.path()).await
+        {
+            tracing::warn!(error = ?e, action_id, "download status not recorded");
+        }
+    }
     let parts = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         Some(h) => super::range::resolve(h, total),
         None => Resolved::Full,
