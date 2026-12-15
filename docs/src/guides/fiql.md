@@ -57,14 +57,17 @@ Each resource exposes its own field map; an unknown field returns `400 Bad
 Request`. Common maps:
 
 - **targets** — `id`/`controllerId`, `name`, `description`, `updateStatus`,
-  `lastControllerRequestAt`, `address`, `group`, `autoConfirm`, `tag`,
-  `attribute.<key>`
+  `lastControllerRequestAt`, `address`, `group`, `autoConfirm`, `tag`
+  (`tag.id`, `tag.name`), `assignedDS.*`, `installedDS.*`, `attribute.<key>`
 - **distribution sets** — `id`, `name`, `version`, `description`, `complete`,
-  `tag`
+  `tag` (`tag.id`, `tag.name`), `type` (`type.id`, `type.key`, `type.name`)
 - **target tags / DS tags** — `id`, `name`, `description`, `colour`
-- **actions** — `id`, `active`, `detailStatus`, `createdAt`, `lastModifiedAt`
-- **rollouts** — `id`, `name`, `status`
-- **target filters** — `id`, `name`
+- **actions** — `id`, `active`, `detailStatus`, `createdAt`, `lastModifiedAt`,
+  `lastStatusCode`, `externalRef`, `distributionSet.*`
+- **rollouts** — `id`, `name`, `status`, `distributionSet.*`
+- **target filters** — `id`, `name`, `autoAssignDistributionSet.*`
+
+`.*` marks a [referenced distribution set](#referenced-distribution-sets).
 
 Boolean fields (e.g. `active`) accept `true`/`false` and compile to typed boolean
 comparisons.
@@ -76,8 +79,12 @@ only accepts `==`, `!=`, `=in=` and `=out=` — the ordering operators return
 `400`. Negation applies to the membership, not the tag name: `tag!=beta` means
 "not tagged beta", so a target tagged both `beta` and `stable` is excluded.
 
+As in hawkBit 1.2, `tag.id` matches by tag id, which stays put when a tag is
+renamed, and `tag.name` by name; plain `tag` is `tag.name`.
+
 ```
 tag==beta                        # targets tagged beta
+tag.id==11                       # targets carrying tag 11
 tag!=beta                        # targets not tagged beta
 tag=in=(beta,canary)             # tagged with either
 tag==beta ; updateStatus==error  # tagged beta and in error
@@ -85,6 +92,33 @@ tag==beta ; updateStatus==error  # tagged beta and in error
 
 The same term works on `/rest/v1/distributionsets` and inside saved target
 filter queries (and therefore rollout target filters).
+
+## Referenced distribution sets
+
+Fields that point at a distribution set take a sub-attribute: `id`, `name`,
+`version`, or the set's type as `type.id`, `type.key` or `type.name`. Plain
+`type` is `type.key`, as in hawkBit, so `distributionSet.type==os` is
+`distributionSet.type.key==os`. The set itself needs a sub-attribute:
+`assignedDS==x` is a `400`.
+
+| Field | On | Sub-attributes |
+|---|---|---|
+| `assignedDS.`, `installedDS.` | targets | `id`, `name`, `version`, `type…` |
+| `distributionSet.` | actions, rollouts | `id`, `name`, `version`, `type…` |
+| `autoAssignDistributionSet.` | target filters | `id`, `name`, `version` |
+| `type` | distribution sets | `type`, `type.id`, `type.key`, `type.name` |
+
+```
+assignedDS.id==42                     # targets assigned set 42
+installedDS.type==os                  # targets running an `os` set
+distributionSet.name==release-*       # actions or rollouts of release sets
+autoAssignDistributionSet.version==2.*
+```
+
+`!=` and `=out=` also match an entity that references no set, as hawkBit's
+join does: `assignedDS.type!=os` includes targets with nothing assigned. Field
+names here match case-insensitively (`ASSIGNEDDS.ID==42` works), as in
+hawkBit.
 
 ## The `attribute.<key>` field
 

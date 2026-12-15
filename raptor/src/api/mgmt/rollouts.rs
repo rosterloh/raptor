@@ -45,6 +45,17 @@ fn fiql_map(f: &str) -> Option<rollout::Column> {
     }
 }
 
+/// Compiles a FIQL query over rollouts, including the set a rollout deploys
+/// (`distributionSet.id==3`, `distributionSet.type==os`).
+fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
+    let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
+    let virtual_field = |field: &str, op: &crate::fiql::Op, values: &[String]| {
+        let fk = sea_orm::sea_query::Expr::col((rollout::Entity, rollout::Column::DsId));
+        super::distribution_sets::ds_ref_field("distributionset", fk, field, op, values)
+    };
+    crate::fiql::to_condition_ext(&expr, &fiql_map, &virtual_field)
+}
+
 async fn find_rollout(st: &AppState, id: i64) -> Result<rollout::Model, AppError> {
     rollout::Entity::find_by_id(id)
         .one(&st.db)
@@ -79,8 +90,7 @@ pub async fn list(
 ) -> Result<Json<Paged<RolloutRest>>, AppError> {
     let mut sel = rollout::Entity::find();
     if let Some(q) = &p.q {
-        let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
-        sel = sel.filter(crate::fiql::to_condition(&expr, &fiql_map)?);
+        sel = sel.filter(condition(q)?);
     }
     sel = apply_sort(sel, &p.sort, &fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
