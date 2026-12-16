@@ -8,6 +8,26 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 /// Read buffer for streaming a blob out.
 const READ_CHUNK: usize = 64 * 1024;
 
+/// Stream a file's bytes, or only `range` of them.
+pub(super) async fn open_path(
+    path: &Path,
+    range: Option<Range<u64>>,
+) -> std::io::Result<ByteStream> {
+    let mut file = tokio::fs::File::open(path).await?;
+    Ok(match range {
+        Some(r) => {
+            file.seek(std::io::SeekFrom::Start(r.start)).await?;
+            let take = file.take(r.end.saturating_sub(r.start));
+            Box::pin(tokio_util::io::ReaderStream::with_capacity(
+                take, READ_CHUNK,
+            ))
+        }
+        None => Box::pin(tokio_util::io::ReaderStream::with_capacity(
+            file, READ_CHUNK,
+        )),
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct FsStore {
     root: PathBuf,
@@ -38,19 +58,7 @@ impl FsStore {
         sha256: &str,
         range: Option<Range<u64>>,
     ) -> std::io::Result<ByteStream> {
-        let mut file = tokio::fs::File::open(self.path_for(sha256)).await?;
-        Ok(match range {
-            Some(r) => {
-                file.seek(std::io::SeekFrom::Start(r.start)).await?;
-                let take = file.take(r.end.saturating_sub(r.start));
-                Box::pin(tokio_util::io::ReaderStream::with_capacity(
-                    take, READ_CHUNK,
-                ))
-            }
-            None => Box::pin(tokio_util::io::ReaderStream::with_capacity(
-                file, READ_CHUNK,
-            )),
-        })
+        open_path(&self.path_for(sha256), range).await
     }
 
     pub(super) async fn exists(&self, sha256: &str) -> std::io::Result<bool> {

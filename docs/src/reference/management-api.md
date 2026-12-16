@@ -133,7 +133,7 @@ hawkBit's values. See
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/softwaremodules` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/softwaremodules/{id}` | get / update / delete (`409` if the module belongs to a distribution set) |
-| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character; with `[artifacts] inspect_mcuboot`, a signed MCUboot image also sets the module's `mcuboot.keyhash` and `mcuboot.version` [metadata](../guides/modules-artifacts.md#mcuboot-images-signing-key-and-version)) / list |
+| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character; with `[artifacts] inspect_mcuboot`, a signed MCUboot image also sets the module's `mcuboot.keyhash` and `mcuboot.version` [metadata](../guides/modules-artifacts.md#mcuboot-images-signing-key-and-version); `400` if the module's type has [signing keys](../guides/modules-artifacts.md#rejecting-images-not-signed-by-a-registered-key) and the file is not an MCUboot image signed by one of them) / list |
 | `GET` / `DELETE` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}` | get / delete |
 | `GET` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}/download` | download |
 | `POST` / `GET` | `/rest/v1/softwaremodules/{id}/metadata` | create (JSON array) / list metadata |
@@ -236,7 +236,10 @@ use returns `409`.
 | Method | Path | Description |
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/softwaremoduletypes` | create / list module types |
-| `GET` / `PUT` / `DELETE` | `/rest/v1/softwaremoduletypes/{id}` | get / update (description) / delete |
+| `GET` / `PUT` / `DELETE` | `/rest/v1/softwaremoduletypes/{id}` | get / update (description) / delete (also deletes its signing keys) |
+| `GET` / `POST` | `/rest/v1/softwaremoduletypes/{id}/keys` | list / register a [signing key](../guides/modules-artifacts.md#rejecting-images-not-signed-by-a-registered-key) (raptor extension): body `{"pem": "..."}`, returns `id`, `algorithm`, `keyHash`, `pem`, `createdAt`; `400` for an unsupported key, `409` if already registered |
+| `DELETE` | `/rest/v1/softwaremoduletypes/{id}/keys/{keyId}` | remove a signing key (`204`) |
+| `POST` | `/rest/v1/softwaremoduletypes/{id}/keys/verify` | run the upload signature check on a multipart `file` without storing it: `200` with `{"keyHash": ...}` (`null` when the type has no keys), or the upload's `400` |
 | `POST` / `GET` | `/rest/v1/distributionsettypes` | create (with mandatory/optional module types) / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsettypes/{id}` | get / update (description) / delete |
 | `GET` / `POST` | `/rest/v1/distributionsettypes/{id}/mandatorymoduletypes` | list / add mandatory module type |

@@ -8,7 +8,10 @@
 
 use crate::client::Client;
 use anyhow::Result;
-use raptor_api_types::{DsTypeRest, PagedList, SmTypeRest, TargetTypeRest, TypeRef};
+use raptor_api_types::{
+    DsTypeRest, PagedList, SmTypeKeyCheck, SmTypeKeyCreate, SmTypeKeyRest, SmTypeRest,
+    TargetTypeRest, TypeRef,
+};
 
 pub async fn sm_types(c: &Client) -> Result<Vec<SmTypeRest>> {
     let paged: PagedList<SmTypeRest> = c.get("/rest/v1/softwaremoduletypes?limit=1000").await?;
@@ -84,4 +87,58 @@ pub async fn assign_target_type(c: &Client, cid: &str, id: i64) -> Result<()> {
 pub async fn unassign_target_type(c: &Client, cid: &str) -> Result<()> {
     c.delete(&format!("/rest/v1/targets/{cid}/targettype"))
         .await
+}
+
+/// The software-module type with key `key`.
+pub async fn find_sm_type(c: &Client, key: &str) -> Result<SmTypeRest> {
+    let types = sm_types(c).await?;
+    types.iter().find(|t| t.key == key).cloned().ok_or_else(|| {
+        let existing = types.iter().map(|t| t.key.as_str()).collect::<Vec<_>>();
+        anyhow::anyhow!(
+            "no software module type '{key}' — existing: {}",
+            existing.join(", ")
+        )
+    })
+}
+
+pub async fn sm_type_keys(c: &Client, type_id: i64) -> Result<Vec<SmTypeKeyRest>> {
+    c.get(&format!("/rest/v1/softwaremoduletypes/{type_id}/keys"))
+        .await
+}
+
+pub async fn sm_type_key_add(c: &Client, type_id: i64, pem: String) -> Result<SmTypeKeyRest> {
+    c.post(
+        &format!("/rest/v1/softwaremoduletypes/{type_id}/keys"),
+        &SmTypeKeyCreate { pem },
+    )
+    .await
+}
+
+pub async fn sm_type_key_rm(c: &Client, type_id: i64, key_id: i64) -> Result<()> {
+    c.delete(&format!(
+        "/rest/v1/softwaremoduletypes/{type_id}/keys/{key_id}"
+    ))
+    .await
+}
+
+/// The server's upload signature check on a local file, storing nothing.
+pub async fn sm_type_key_verify(
+    c: &Client,
+    type_id: i64,
+    path: &std::path::Path,
+) -> Result<SmTypeKeyCheck> {
+    let file = tokio::fs::File::open(path).await?;
+    let len = file.metadata().await?.len();
+    let filename = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    c.upload_file(
+        &format!("/rest/v1/softwaremoduletypes/{type_id}/keys/verify"),
+        filename,
+        file,
+        len,
+    )
+    .await
 }

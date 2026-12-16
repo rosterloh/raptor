@@ -11,7 +11,8 @@ use anyhow::Result;
 use clap::Subcommand;
 use raptor_api_types::{
     DsAssignment, DsCreate, DsInvalidate, DynamicRolloutGroupTemplate, ModuleRef, RolloutCondition,
-    RolloutCreate, SmCreate, TagCreate, TargetCreate, TargetUpdate, UserCreate, UserUpdate,
+    RolloutCreate, SmCreate, SmTypeKeyRest, TagCreate, TargetCreate, TargetUpdate, UserCreate,
+    UserUpdate,
 };
 
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
@@ -633,6 +634,88 @@ pub enum ModuleCmd {
     /// Delete a module and its artifacts. Refused while a distribution set
     /// references it
     Delete { module_id: i64 },
+    #[command(subcommand)]
+    Type(ModuleTypeCmd),
+}
+
+#[derive(Subcommand)]
+pub enum ModuleTypeCmd {
+    /// Signing keys: artifacts on modules of a type with keys must be MCUboot
+    /// images signed by one of them. No keys means no check
+    #[command(subcommand)]
+    Key(TypeKeyCmd),
+}
+
+#[derive(Subcommand)]
+pub enum TypeKeyCmd {
+    /// Register a public key (`imgtool getpub --encoding pem`) on a module type
+    Add {
+        module_type: String,
+        pem_file: std::path::PathBuf,
+    },
+    /// List a module type's signing keys
+    List { module_type: String },
+    /// Remove a signing key, by id or a unique prefix of its key hash
+    Rm { module_type: String, key: String },
+}
+
+/// The one key in `keys` that `wanted` names, as an id or a key-hash prefix.
+fn pick_key<'a>(keys: &'a [SmTypeKeyRest], wanted: &str) -> Result<&'a SmTypeKeyRest> {
+    let by_hash: Vec<_> = keys
+        .iter()
+        .filter(|k| k.key_hash.starts_with(&wanted.to_ascii_lowercase()))
+        .collect();
+    let by_id = wanted
+        .parse::<i64>()
+        .ok()
+        .and_then(|id| keys.iter().find(|k| k.id == id));
+    match (by_id, by_hash.as_slice()) {
+        (Some(k), _) => Ok(k),
+        (None, [k]) => Ok(k),
+        (None, []) => anyhow::bail!("no key with id or key-hash prefix '{wanted}'"),
+        (None, _) => anyhow::bail!("key-hash prefix '{wanted}' matches {} keys", by_hash.len()),
+    }
+}
+
+async fn module_type_key(c: &Client, cmd: TypeKeyCmd, json: bool) -> Result<()> {
+    match cmd {
+        TypeKeyCmd::Add {
+            module_type,
+            pem_file,
+        } => {
+            let pem = std::fs::read_to_string(&pem_file)
+                .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", pem_file.display()))?;
+            let t = api::types::find_sm_type(c, &module_type).await?;
+            let k = api::types::sm_type_key_add(c, t.id, pem).await?;
+            if json {
+                return print_json(&k);
+            }
+            println!(
+                "added {} key {} to module type {module_type} (key {})",
+                k.algorithm, k.key_hash, k.id
+            );
+        }
+        TypeKeyCmd::List { module_type } => {
+            let t = api::types::find_sm_type(c, &module_type).await?;
+            let keys = api::types::sm_type_keys(c, t.id).await?;
+            if json {
+                return print_json(&keys);
+            }
+            let rows = keys
+                .iter()
+                .map(|k| vec![k.id.to_string(), k.algorithm.clone(), k.key_hash.clone()])
+                .collect::<Vec<_>>();
+            table(&["ID", "ALGORITHM", "KEY_HASH"], &rows);
+        }
+        TypeKeyCmd::Rm { module_type, key } => {
+            let t = api::types::find_sm_type(c, &module_type).await?;
+            let keys = api::types::sm_type_keys(c, t.id).await?;
+            let k = pick_key(&keys, &key)?;
+            api::types::sm_type_key_rm(c, t.id, k.id).await?;
+            println!("removed key {} from module type {module_type}", k.key_hash);
+        }
+    }
+    Ok(())
 }
 
 pub async fn module(c: &Client, cmd: ModuleCmd, json: bool) -> Result<()> {
@@ -709,6 +792,7 @@ pub async fn module(c: &Client, cmd: ModuleCmd, json: bool) -> Result<()> {
             api::modules::delete(c, module_id).await?;
             println!("deleted module {module_id}");
         }
+        ModuleCmd::Type(ModuleTypeCmd::Key(cmd)) => return module_type_key(c, cmd, json).await,
     }
     Ok(())
 }
@@ -1142,6 +1226,39 @@ fn check_publish_file(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Runs the server's signature check when the module type has signing keys,
+/// so a file the upload would refuse creates no module. The server still
+/// checks the upload itself, so an unreadable key list only warns.
+async fn check_publish_signature(
+    c: &Client,
+    module_type: &str,
+    file: &std::path::Path,
+) -> Result<()> {
+    let keys = async {
+        let t = api::types::find_sm_type(c, module_type).await?;
+        let keys = api::types::sm_type_keys(c, t.id).await?;
+        anyhow::Ok((t.id, keys.len()))
+    };
+    match keys.await {
+        Ok((_, 0)) => Ok(()),
+        Ok((type_id, _)) => {
+            let check = api::types::sm_type_key_verify(c, type_id, file)
+                .await
+                .map_err(|e| e.context(format!("{} was not published", file.display())))?;
+            if let Some(k) = check.key_hash {
+                eprintln!("signed by registered key {k}");
+            }
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!(
+                "warning: could not read module type {module_type}'s signing keys ({e:#}); the server checks the upload"
+            );
+            Ok(())
+        }
+    }
+}
+
 /// Deletes the module a failed `publish` created, so it does not strand an
 /// empty or unreleased module, and returns the error that stopped it.
 async fn discard_module(c: &Client, module_id: i64, err: anyhow::Error) -> anyhow::Error {
@@ -1183,6 +1300,8 @@ pub async fn publish(c: &Client, args: PublishArgs, json: bool) -> Result<()> {
             args.module_type
         );
     }
+
+    check_publish_signature(c, &args.module_type, &args.file).await?;
 
     let module = api::modules::create(
         c,
@@ -1615,6 +1734,25 @@ mod tests {
     use super::*;
     use clap::Parser;
     use std::path::Path;
+
+    #[test]
+    fn pick_key_by_id_or_unique_hash_prefix() {
+        let k = |id: i64, hash: &str| SmTypeKeyRest {
+            id,
+            algorithm: "ed25519".into(),
+            key_hash: hash.into(),
+            pem: String::new(),
+            created_at: 0,
+            links: serde_json::Value::Null,
+        };
+        let keys = [k(1, "abc1"), k(2, "abc2"), k(3, "ffee")];
+        assert_eq!(pick_key(&keys, "2").unwrap().id, 2);
+        assert_eq!(pick_key(&keys, "FFE").unwrap().id, 3);
+        assert_eq!(pick_key(&keys, "abc2").unwrap().id, 2);
+        let err = pick_key(&keys, "abc").unwrap_err().to_string();
+        assert!(err.contains("matches 2 keys"), "{err}");
+        assert!(pick_key(&keys, "9").is_err());
+    }
 
     #[test]
     fn check_publish_file_refuses_a_missing_path_and_a_directory() {

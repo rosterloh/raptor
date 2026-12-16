@@ -165,3 +165,20 @@ pub fn action_status_code_rest(
         links: json!({"self": {"href": format!("{base}/rest/v1/action-status-codes/{}", c.id)}}),
     }
 }
+
+pub fn sm_type_key_rest(
+    k: &crate::entity::sm_type_key::Model,
+    base: &str,
+) -> raptor_api_types::SmTypeKeyRest {
+    raptor_api_types::SmTypeKeyRest {
+        id: k.id,
+        algorithm: k.algorithm.clone(),
+        key_hash: k.key_hash.clone(),
+        pem: k.pem.clone(),
+        created_at: k.created_at,
+        links: json!({"self": {"href": format!(
+            "{base}/rest/v1/softwaremoduletypes/{}/keys/{}",
+            k.sm_type_id, k.id
+        )}}),
+    }
+}
