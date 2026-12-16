@@ -27,7 +27,23 @@ it to a database query.
 
 **Wildcards:** `*` in a value becomes a SQL `LIKE` wildcard, so
 `controllerId==dev-*` matches everything starting with `dev-`. `%` and `_` in a
-value match themselves.
+value match themselves. A value with no wildcard is an exact match.
+
+**Escaping** works on two levels, as in hawkBit 1.2.2:
+
+1. In a quoted value (`'...'` or `"..."`) a backslash escapes the next
+   character: `\"` is `"`, `\\` is `\`. An unquoted value keeps its
+   backslashes as they are.
+2. Then `\*` is a literal `*`, not a wildcard. A backslash before any other
+   character is an ordinary character, and `\\*` is a literal `\*`.
+
+| Query | Matches names |
+|---|---|
+| `name==ccu\*` | equal to `ccu*` |
+| `name=="ccu\\*"` | equal to `ccu*` |
+| `name=="ccu\\**"` | starting with `ccu*` |
+| `name=="ccu\*"` | starting with `ccu` (the quotes turn `\*` into `*`) |
+| `name==*50%_*` | containing `50%_` (URL-encode `%` as `%25`) |
 
 **Case:** as in hawkBit, text comparisons (`==`, `!=`, `=in=`, `=out=`, with or
 without wildcards) ignore case, on SQLite and Postgres alike.

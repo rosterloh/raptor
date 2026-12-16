@@ -561,6 +561,75 @@ async fn fiql_matches_alike_on_every_backend() {
     );
 }
 
+// #257: hawkBit 1.2.2 escaping. A quoted argument unescapes `\x` to `x`; then
+// `\*` is a literal `*` and a value with no other `*` is an equality match.
+#[tokio::test]
+async fn fiql_escaped_asterisk_matches_hawkbit() {
+    let (app, _) = common::setup().await;
+    let names = [
+        ("t1", "ccu*"),
+        ("t2", "ccu"),
+        ("t3", "ccu*x"),
+        ("t4", "ccux"),
+        ("t5", "x50%_y"),
+        ("t6", "x50ab_y"),
+        ("t7", r"a\b"),
+    ];
+    let body: Vec<_> = names
+        .iter()
+        .map(|(id, name)| json!({"controllerId": id, "name": name}))
+        .collect();
+    let resp = app
+        .clone()
+        .oneshot(common::req("POST", "/rest/v1/targets", Some(json!(body))))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let q = |q: &str| {
+        let app = app.clone();
+        let enc: String = q
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let uri = format!("/rest/v1/targets?q={enc}");
+        async move {
+            let resp = app.oneshot(common::req("GET", &uri, None)).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            let body = common::body_json(resp).await;
+            let mut ids: Vec<String> = body["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["controllerId"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    for (query, want) in [
+        // The issue's table (`%25` there is the URL encoding of `%`).
+        (r"name==ccu\*", &["t1"][..]),
+        (r#"name=="ccu\\*""#, &["t1"]),
+        (r#"name=="ccu\\**""#, &["t1", "t3"]),
+        ("name==*50%_*", &["t5"]),
+        // Quoted `\*` is unescaped to `*` first, so it is a wildcard.
+        (r#"name=="ccu\*""#, &["t1", "t2", "t3", "t4"]),
+        (r"name!=ccu\*", &["t2", "t3", "t4", "t5", "t6", "t7"]),
+        // A backslash not before `*` is an ordinary character.
+        (r"name==a\b", &["t7"]),
+        (r#"name=="a\\b""#, &["t7"]),
+        (r"name==a\*", &[]),
+    ] {
+        assert_eq!(q(query).await, want, "{query}");
+    }
+}
+
 // #215: hawkBit spells updateStatus values upper-case (`IN_SYNC`); raptor
 // stores them lower-case, so the filter must ignore case.
 #[tokio::test]

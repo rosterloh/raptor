@@ -57,10 +57,16 @@ decisions.
   or with an active action inside its target query, not with one query per
   target (#201)
 
+- A backslash in a quoted FIQL value now escapes the next character, as in
+  hawkBit 1.2.2; a saved target filter whose quoted value holds a literal `\`
+  must double it (`\\`) (#257)
+
 ### Fixed
 
 - DDI `configData` rejects attribute keys or values over 128 characters with
   `400`, matching hawkBit (#210)
+- FIQL `\*` is a literal `*`, and a value with no other `*` is an exact match,
+  not `LIKE` (#257)
 
 ## [1.3.2] - 2026-11-16
 
