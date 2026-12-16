@@ -3,7 +3,7 @@
 
 use crate::api::mgmt::TenantPrefix;
 use crate::api::paging::{ListParams, Paged, page};
-use crate::entity::{ds_type_module, software_module, software_module_type};
+use crate::entity::{ds_type_module, sm_type_key, software_module, software_module_type};
 use crate::error::AppError;
 use crate::state::AppState;
 use axum::Json;
@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use raptor_api_types::{SmTypeCreate, SmTypeUpdate};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
+    TransactionTrait,
 };
 use serde_json::{Value, json};
 
@@ -120,8 +121,14 @@ pub async fn sm_type_delete(
     if modules > 0 || in_ds_types > 0 {
         return Err(AppError::Conflict("software module type is in use".into()));
     }
-    software_module_type::Entity::delete_by_id(t.id)
-        .exec(&st.db)
+    let txn = st.db.begin().await?;
+    sm_type_key::Entity::delete_many()
+        .filter(sm_type_key::Column::SmTypeId.eq(t.id))
+        .exec(&txn)
         .await?;
+    software_module_type::Entity::delete_by_id(t.id)
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
     Ok(StatusCode::OK)
 }

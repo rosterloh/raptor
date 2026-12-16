@@ -73,6 +73,7 @@ $ raptorctl target list --json | jq '.content[].controllerId'
 | `target assign <cid> --ds <id> [--force ...]` | assign a distribution set |
 | `target actions <cid>` | a target's action history |
 | `module list/get/create/delete` | software module CRUD (delete is refused while a set references it); `get` shows the artifacts and, for an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version), the signing-key hash and image version |
+| `module type key add\|list\|rm <type> ...` | [signing keys](modules-artifacts.md#rejecting-images-not-signed-by-a-registered-key) on a module type: `add <type> <pubkey.pem>`, `rm <type> <id or key-hash prefix>` |
 | `artifact upload/list/delete <moduleId>` | artifact management |
 | `ds list/get/create/delete` | distribution set CRUD (delete is refused while any action references it); `get` adds a `signing key` line per MCUboot module |
 | `ds invalidate <id>` | withdraw a set so it can no longer be deployed |
@@ -107,7 +108,10 @@ which no seeded set type requires) it errors and asks for `--ds-type` rather
 than guessing, because a wrong guess builds an *incomplete* distribution set
 that only fails later, at assign time.
 
-Both types, and the file itself, are checked before anything is written. That
+Both types, and the file itself, are checked before anything is written. When
+the module type has [signing keys](modules-artifacts.md#rejecting-images-not-signed-by-a-registered-key),
+so is the file's signature, by the server's `keys/verify` dry run; a server
+whose keys can't be read gets a warning and the upload still checks. That
 ordering matters: the sequence is create-module → upload → create-set, so a
 failure at a later step would otherwise leave an orphaned module behind. If the
 upload or the set creation still fails (the network, the server), `publish`

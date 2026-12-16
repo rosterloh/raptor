@@ -5,6 +5,7 @@
 //! using `types::sm_types` etc. regardless of the split.
 
 mod distribution_set_types;
+mod sm_type_keys;
 mod software_module_types;
 mod target_types;
 
@@ -24,8 +25,9 @@ use crate::state::AppState;
 use axum::Router;
 use axum::routing::get;
 
-pub fn routes() -> Router<AppState> {
+pub fn routes(max_artifact_size: usize) -> Router<AppState> {
     Router::new()
+        .merge(sm_type_keys::routes(max_artifact_size))
         .route(
             "/rest/v1/softwaremoduletypes",
             get(sm_types).post(sm_type_create),

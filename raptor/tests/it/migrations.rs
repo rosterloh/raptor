@@ -98,8 +98,9 @@ async fn filter_auto_assignments_migrate_to_their_own_table() {
     use tower::ServiceExt;
 
     let db = crate::common::fresh_db().await;
-    let before = Migrator::migrations().len() as u32 - 1;
-    Migrator::up(&db, Some(before)).await.unwrap();
+    Migrator::up(&db, Some(auto_assignment_index()))
+        .await
+        .unwrap();
     for sql in [
         "INSERT INTO distribution_set (id, type_id, name, version, required_migration_step, \
          complete, invalid, created_at, updated_at) \
@@ -163,6 +164,14 @@ async fn filter_auto_assignments_migrate_to_their_own_table() {
     assert_eq!(assigned["id"], 7);
 }
 
+/// How many migrations run before the auto-assignment one.
+fn auto_assignment_index() -> u32 {
+    Migrator::migrations()
+        .iter()
+        .position(|m| m.name() == "m20261215_000001_auto_assignment")
+        .expect("auto-assignment migration is registered") as u32
+}
+
 /// `down` puts filter-linked auto-assignments back on their filters.
 #[tokio::test]
 async fn auto_assignment_migration_down_restores_filter_columns() {
@@ -180,7 +189,8 @@ async fn auto_assignment_migration_down_restores_filter_columns() {
     ] {
         db.execute_unprepared(sql).await.unwrap();
     }
-    Migrator::down(&db, Some(1)).await.unwrap();
+    let steps = Migrator::migrations().len() as u32 - auto_assignment_index();
+    Migrator::down(&db, Some(steps)).await.unwrap();
     let rows = db
         .query_all_raw(Statement::from_string(
             db.get_database_backend(),
