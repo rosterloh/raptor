@@ -301,7 +301,10 @@ keeps absorbing newly-matching targets; on a group, whether it is that trailing
 group. Creation takes `dynamic` plus an optional `dynamicGroupTemplate`
 (`{nameSuffix, targetCount}`), which is rejected unless `dynamic` is true — see
 [Dynamic rollouts](../guides/rollouts.md#dynamic-rollouts). A dynamic rollout
-does not finish on its own; it runs until stopped.
+does not finish on its own; it runs until stopped. `amountGroups: 0` creates a
+[pure dynamic rollout](../guides/rollouts.md#pure-dynamic-rollouts), with no
+static groups and `totalTargets: 0`, even against a filter matching nothing; it
+requires `dynamic` and a template with `targetCount`, and is `400` otherwise.
 
 ## Live events (raptor extension)
 

@@ -1397,7 +1397,8 @@ pub struct RolloutCreateArgs {
     /// FIQL query selecting the targets, e.g. `tag==prod`
     #[arg(long)]
     filter: String,
-    /// Number of static groups the matching targets are split into
+    /// Number of static groups the matching targets are split into; 0, with
+    /// `--dynamic` and `--dynamic-count`, for a pure dynamic rollout
     #[arg(long)]
     groups: i64,
     /// Percent of a group that must succeed before the next one starts
@@ -1424,7 +1425,7 @@ pub struct RolloutCreateArgs {
     #[arg(long, requires = "dynamic", allow_hyphen_values = true)]
     dynamic_suffix: Option<String>,
     /// Targets one dynamic group takes before the next opens (default: the
-    /// size of the last static group)
+    /// size of the last static group; required with `--groups 0`)
     #[arg(long, requires = "dynamic")]
     dynamic_count: Option<i64>,
 }
