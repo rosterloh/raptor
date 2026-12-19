@@ -744,3 +744,25 @@ fn action_status_code_shapes() {
     );
     assert!(serde_json::from_value::<ActionStatusCodeSeverity>(json!("FATAL")).is_err());
 }
+
+#[test]
+fn diagnostics_shapes() {
+    round_trip::<DiagnosticReportCreated>(json!({"id": 4}));
+    round_trip::<CrashReportRest>(json!({
+        "id": 4, "program": "/usr/bin/app", "signal": 11, "bootId": "b1",
+        "uptimeMs": 1234, "time": 5, "softwareVersion": "1.4.0",
+        "distributionSetId": 7, "buildIds": ["abcd"],
+        "attachmentType": "coredump", "attachmentSize": 10,
+        "attachmentSha256": "00", "logSize": 3, "logSha256": "11", "createdAt": 6,
+        "_links": {"attachment": {"href": "http://x/rest/v1/targets/d/crashes/4/attachment"}}
+    }));
+    // What the device or the target doesn't have is left out.
+    round_trip::<CrashReportRest>(json!({
+        "id": 4, "program": "app", "bootId": "b1", "time": 5, "buildIds": [],
+        "attachmentType": "stacktrace", "attachmentSize": 10,
+        "attachmentSha256": "00", "createdAt": 6, "_links": {}
+    }));
+    round_trip::<RebootReportRest>(json!({
+        "id": 1, "reason": "hardware_watchdog", "bootId": "b1", "time": 5, "createdAt": 6
+    }));
+}

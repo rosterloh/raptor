@@ -131,6 +131,16 @@ password_hash = "REPLACE_WITH_ARGON2_HASH"
 # keep_releases = 5
 # interval_secs = 3600
 
+# Crash and reboot reports from devices. Off by default. 0 turns a limit or
+# retention rule off; max_total_bytes is shared by all targets.
+# [diagnostics]
+# enabled = true
+# max_crashes_per_hour = 10
+# max_attachment_size = 33554432         # 32 MiB
+# retention_days = 30
+# max_total_bytes = 1073741824          # 1 GiB
+# interval_secs = 3600
+
 # OpenTelemetry (OTLP) export of traces, metrics and logs. Requires a build with
 # the `otel` feature (the Debian package includes it); when the section is absent,
 # raptor logs to stdout only, exactly as before. See README "Observability".

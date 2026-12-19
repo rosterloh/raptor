@@ -191,6 +191,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
             }
+            // Same reasoning as the two above.
+            if state.cfg.diagnostics.enabled {
+                let diag_state = state.clone();
+                let diag_interval = diag_state.cfg.diagnostics.interval_secs.max(1);
+                tokio::spawn(async move {
+                    let mut interval =
+                        tokio::time::interval(std::time::Duration::from_secs(diag_interval));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        interval.tick().await;
+                        match raptor::domain::diagnostics::run_sweep(&diag_state).await {
+                            Ok(s) if s == Default::default() => {}
+                            Ok(s) => tracing::info!(
+                                crashes = s.crashes,
+                                reboots = s.reboots,
+                                blobs = s.blobs,
+                                "diagnostics retention sweep"
+                            ),
+                            Err(e) => tracing::error!(error = ?e, "diagnostics retention failed"),
+                        }
+                    }
+                });
+            }
             let shutdown_state = state.clone();
             let app = raptor::app::build_app(state);
             let listener = tokio::net::TcpListener::bind(bind).await?;
