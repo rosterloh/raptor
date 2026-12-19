@@ -193,6 +193,9 @@ types themselves is not in the CLI yet — use the console or
 nested conditions flattened: `--success`/`--error` are percentages, and
 `--dynamic-suffix`/`--dynamic-count` build the `dynamicGroupTemplate`. A
 template flag without `--dynamic` is rejected before anything is sent.
+`--groups 0 --dynamic --dynamic-count <n>` creates a
+[pure dynamic rollout](rollouts.md#pure-dynamic-rollouts), which can be created
+before any target matches.
 
 A dynamic rollout never finishes on its own (see the
 [Rollouts guide](rollouts.md#dynamic-rollouts)), so its full lifecycle is

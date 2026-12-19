@@ -24,7 +24,8 @@ pub struct DynamicRolloutGroupTemplate {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub name_suffix: Option<String>,
     /// How many targets one dynamic group absorbs before the next is created.
-    /// Defaults to the size of the last static group.
+    /// Defaults to the size of the last static group; required when
+    /// `amountGroups` is 0.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub target_count: Option<i64>,
 }
@@ -38,6 +39,8 @@ pub struct RolloutCreate {
     pub description: Option<String>,
     pub distribution_set_id: i64,
     pub target_filter_query: String,
+    /// Static groups the matching targets are split into. 0 makes a pure
+    /// dynamic rollout: no static groups, staged even if nothing matches yet.
     pub amount_groups: i64,
     pub success_condition: RolloutCondition,
     #[serde(skip_serializing_if = "Option::is_none", default)]
