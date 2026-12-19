@@ -10,7 +10,7 @@ A hawkBit-compatible OTA update server in Rust. Start with
 - New behaviour has an integration test in `raptor/tests/it/` (or a unit
   test where that fits); a TUI change is checked with a `TestBackend` test
   like those in `raptor-cli/src/tui/panels.rs`, not only by compiling.
-- Anything user-visible has a `CHANGELOG.md` bullet, and the mdbook in
+- Anything user-visible has a `changelog.d/` fragment, and the mdbook in
   `docs/src/` is updated for config keys, CLI flags, API or behaviour.
 - Console changes that add or drop a Tailwind class commit the regenerated
   `raptor-ui/assets/tailwind.css` (`dx build --package raptor-ui`). CI diffs
@@ -44,11 +44,13 @@ A hawkBit-compatible OTA update server in Rust. Start with
   `raptor/src/api/mgmt/` module → mapping in `mappers.rs` → test in
   `raptor/tests/it/mgmt_<feature>.rs` → `docs/src/reference/management-api.md`
   and the relevant guide.
-- **CHANGELOG**: one line per change with its issue number, under the
-  existing `unreleased` heading in Added/Changed/Fixed. With no such heading,
-  use the next patch version (1.4.0 is reserved for a milestone). Anything an
-  operator must act on before upgrading goes under **Changed** with the
-  remedy. Prose and reasoning go in the GitHub release, not here.
+- **CHANGELOG**: don't edit `CHANGELOG.md` directly; add one file per bullet
+  to `changelog.d/` (`<issue>-<slug>.<added|changed|fixed>.md`, see its
+  README), one line per change with its issue number. Anything an operator
+  must act on before upgrading goes in `changed` with the remedy. Prose and
+  reasoning go in the GitHub release, not here. At release,
+  `mise run changelog <version>` folds the fragments in; the version is the
+  next patch (1.4.0 is reserved for a milestone).
 - **Non-trivial features start as an OpenSpec change** (the `openspec-*`
   skills, or the `openspec` CLI pinned in `mise.toml`); run
   `openspec validate --strict`, and archive the change once merged so

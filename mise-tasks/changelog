@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Fold changelog.d/ fragments into CHANGELOG.md under a release heading"
+#USAGE arg "<version>" help="Release version, e.g. 1.3.3"
+set -euo pipefail
+shopt -s nullglob
+v="$usage_version"
+if grep -qF "## [$v]" CHANGELOG.md; then echo "CHANGELOG.md already has $v" >&2; exit 1; fi
+for f in changelog.d/*; do
+  case "$f" in changelog.d/README.md|*.added.md|*.changed.md|*.fixed.md) ;;
+    *) echo "$f: name must end .added.md, .changed.md or .fixed.md" >&2; exit 1 ;; esac
+done
+section=$(mktemp)
+trap 'rm -f "$section"' EXIT
+printf '## [%s] - %s\n\n' "$v" "$(date +%F)" > "$section"
+used=()
+for kind in Added Changed Fixed; do
+  files=(changelog.d/*."${kind,,}".md)
+  [ ${#files[@]} -gt 0 ] || continue
+  printf '### %s\n\n' "$kind" >> "$section"
+  cat "${files[@]}" >> "$section"
+  echo >> "$section"
+  used+=("${files[@]}")
+done
+[ ${#used[@]} -gt 0 ] || { echo "no fragments in changelog.d/" >&2; exit 1; }
+awk -v f="$section" '!done && /^## \[/ { while ((getline l < f) > 0) print l; done = 1 } 1' \
+  CHANGELOG.md > CHANGELOG.md.new
+mv CHANGELOG.md.new CHANGELOG.md
+git rm -q "${used[@]}"
+echo "Added $v to CHANGELOG.md from ${#used[@]} fragments"

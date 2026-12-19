@@ -13,63 +13,8 @@ This file is the scannable index. Each version's
 prose notes, including upgrade guidance and the reasoning behind individual
 decisions.
 
-## [1.3.3] - unreleased
-
-### Added
-
-- DDI feedback `status.code` is stored: `code` on each action status entry and
-  `lastStatusCode` on the action, filterable with `q=lastStatusCode==`; shown in
-  the console, `raptorctl action status` and the TUI (#216)
-- `externalRef` on `POST /rest/v1/targets/{cid}/assignedDS`, stored on the
-  action and filterable with `q=externalRef==` (#212)
-- Management API also served under `/{tenant}/rest/v1/...`, as in hawkBit
-  1.2.1; `_links` keep the tenant prefix (#243)
-- `docker/`: a Dockerfile and Compose files for raptor on its own, with
-  optional Postgres and RustFS overlays
-- Opt-in `[ddi] version_attribute`: a device-reported running version is
-  checked against its installed set; a mismatch shows as `versionMismatch`, in
-  the console and `raptorctl`, and holds rollout groups (#219)
-- Opt-in `[artifacts] inspect_mcuboot`: a signed MCUboot artifact records its
-  signing-key hash and image version as module metadata (`mcuboot.keyhash`,
-  `mcuboot.version`), shown by the new `raptorctl module get`, `ds get` and the
-  console (#198)
-- Action status code catalogue at `/rest/v1/action-status-codes` (hawkBit
-  1.2.1): name, description and severity per code, and `/undocumented` for
-  reported codes without an entry; opt-in `[action_status_codes]` puts codes on
-  server-written statuses, reported as `action.status.code.*` (#217)
-- FIQL sub-entity fields as in hawkBit 1.2: `tag.id`/`tag.name`,
-  `assignedDS.`/`installedDS.` and action/rollout `distributionSet.`
-  `id`/`name`/`version`/`type`, DS `type`, and target filter
-  `autoAssignDistributionSet.`; `tag` still means the name and `type` the key
-  (#213)
-- hawkBit 1.2.0 `/rest/v1/autoassignments`: CRUD, approve/deny, start/pause/
-  resume and `distributionsets/{id}/autoAssignments`; opt-in
-  `auto_assignment_approval_enabled`. `targetfilters/{id}/autoAssignDS` and the
-  added `distributionsets/{id}/autoAssignTargetFilters` are backed by it (#211)
-- Pure dynamic rollouts: `amountGroups: 0` with `dynamic` and a
-  `dynamicGroupTemplate` can be created before any target matches, starting at
-  `totalTargets: 0`; `targetCount` is required on this path (#147)
-
-### Changed
-
-- Filter auto-assignments migrate to `running` auto-assignments on upgrade. A
-  filter query change re-creates its auto-assignment; invalidating or deleting a
-  set deletes its auto-assignments (#211)
-
-- The auto-assign sweep skips targets already on the filter's distribution set
-  or with an active action inside its target query, not with one query per
-  target (#201)
-
-- A backslash in a quoted FIQL value now escapes the next character, as in
-  hawkBit 1.2.2; a saved target filter whose quoted value holds a literal `\`
-  must double it (`\\`) (#257)
-
-### Fixed
-
-- DDI `configData` rejects attribute keys or values over 128 characters with
-  `400`, matching hawkBit (#210)
-- FIQL `\*` is a literal `*`, and a value with no other `*` is an exact match,
-  not `LIKE` (#257)
+Changes not yet released are one file each in [`changelog.d/`](changelog.d/),
+folded in here at release with `mise run changelog <version>`.
 
 ## [1.3.2] - 2026-11-16
 
