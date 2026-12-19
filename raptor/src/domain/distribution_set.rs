@@ -139,7 +139,7 @@ pub async fn invalidate(
 }
 
 /// Deletes a set's own rows and releases everything pointing at it: targets,
-/// auto-assign filters, tags, metadata, module links. Leaves its actions,
+/// auto-assign filters, crash reports, tags, metadata, module links. Leaves its actions,
 /// rollouts and modules to the caller. Returns the controller ids touched and
 /// the set's module ids, for the caller's events and orphan check.
 pub async fn delete_rows(
@@ -181,6 +181,8 @@ pub async fn delete_rows(
     // Retirement invalidated first, which deleted these; a manual delete
     // did not.
     crate::domain::auto_assignment::delete_for_ds(txn, id).await?;
+
+    crate::domain::diagnostics::clear_ds(txn, id).await?;
 
     // The set's own rows, remembering its modules for the orphan check.
     let module_ids: Vec<i64> = ds_module::Entity::find()

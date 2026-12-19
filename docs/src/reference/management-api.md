@@ -53,9 +53,13 @@ username, is `409`. Deleting, disabling or demoting your own account is `400`.
 | `GET` | `/rest/v1/targets` | list (paging/sort/FIQL) |
 | `GET` | `/rest/v1/targets/{cid}` | get one |
 | `PUT` | `/rest/v1/targets/{cid}` | update name/description/token/`requestAttributes`/`group` |
-| `DELETE` | `/rest/v1/targets/{cid}` | delete, with its actions, attributes, metadata, tag links and rollout membership |
+| `DELETE` | `/rest/v1/targets/{cid}` | delete, with its actions, attributes, metadata, tag links, rollout membership and crash and reboot reports |
 | `GET` | `/rest/v1/targets/{cid}/attributes` | device-reported attributes |
 | `POST` / `DELETE` | `/rest/v1/targets/{cid}/targettype` | assign / unassign the target type |
+| `GET` | `/rest/v1/targets/{cid}/crashes` | crash reports ([raptor extension](#crash-and-reboot-reports-raptor-extension)) |
+| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/attachment` | download the core or stacktrace; admin only |
+| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/log` | download the log tail; admin only |
+| `GET` | `/rest/v1/targets/{cid}/reboots` | reboot reports |
 | `POST` / `GET` | `/rest/v1/targets/{cid}/metadata` | create (JSON array) / list metadata |
 
 | `GET` / `PUT` / `DELETE` | `/rest/v1/targets/{cid}/metadata/{key}` | get / update / delete one entry |
@@ -126,6 +130,55 @@ Also a raptor extension, and omitted when the versions match, when the device
 does not report the attribute, or when the check is off. `updateStatus` keeps
 hawkBit's values. See
 [Checking the running version](../guides/reporting-success.md#checking-the-running-version).
+
+### Crash and reboot reports (raptor extension)
+
+What a device sent with [`[diagnostics]`](configuration.md#diagnostics--crash-and-reboot-reports)
+on. The lists work with it off too, so earlier reports stay readable.
+
+```jsonc
+// GET /rest/v1/targets/device-42/crashes
+{
+  "content": [{
+    "id": 17,
+    "program": "/usr/bin/app",
+    "signal": 11,
+    "bootId": "5f0c2b1e-...",
+    "uptimeMs": 81234,
+    "time": 1700000000000,              // the device's clock
+    "softwareVersion": "1.4.0",         // as the device states it
+    "distributionSetId": 7,             // installed when the report arrived
+    "buildIds": ["9f3a..."],
+    "attachmentType": "coredump",       // or "stacktrace"
+    "attachmentSize": 482133,
+    "attachmentSha256": "...",
+    "logSize": 5120,
+    "logSha256": "...",
+    "createdAt": 1700000003000,         // when raptor received it
+    "_links": {
+      "attachment": { "href": ".../crashes/17/attachment" },
+      "log": { "href": ".../crashes/17/log" },
+      "distributionset": { "href": ".../distributionsets/7" }
+    }
+  }],
+  "total": 1, "size": 1
+}
+```
+
+Fields the device left out (`signal`, `uptimeMs`, `softwareVersion`, the log)
+are omitted, and so is `distributionSetId` when nothing was installed or the set
+has since been deleted. A reboot has `id`, `reason`, `bootId`, `time` and
+`createdAt`.
+
+Both lists are newest first unless `sort` says otherwise. `q` and `sort` take
+`id`, `bootId`, `time` and `createdAt`; crashes add `program`, `signal`,
+`softwareVersion`, `distributionSetId` and `attachmentType`, and reboots add
+`reason`.
+
+A core is `application/gzip` named `crash-{id}.core.gz`, a stacktrace
+`application/json`. Both downloads need the `admin` role, since a core can
+contain the device's security token; `read_only` users get `403`. A crash sent
+without a log answers `404` on `log`.
 
 ## Software modules & artifacts
 
@@ -385,5 +438,6 @@ A lifecycle call from the wrong status is `409`, as in hawkBit.
 | `404` | unknown entity |
 | `409` | duplicate key (e.g. module name+version+type) |
 | `410` | feedback for a non-active action |
+| `429` | a configured cap would be exceeded |
 
 See [Error Codes](./errors.md) for the response body shape.

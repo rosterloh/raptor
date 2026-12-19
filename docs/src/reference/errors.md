@@ -28,6 +28,7 @@ contract.
 | `404 Not Found` | unknown entity | target / module / action doesn't exist |
 | `409 Conflict` | duplicate key | module name+version+type, duplicate filter name |
 | `410 Gone` | feedback for a non-active action | device reports on a finished/canceled action |
+| `429 Too Many Requests` | a configured cap would be exceeded | a [`[quota]`](configuration.md#quota--per-entity-growth-caps) or [`[diagnostics]`](configuration.md#diagnostics--crash-and-reboot-reports) limit |
 
 ## Notable `errorCode` strings
 
@@ -38,6 +39,7 @@ contract.
 | `hawkbit.server.error.unauthorized` | 401 |
 | `hawkbit.server.error.repo.entitiyAlreadyExists` | 409 |
 | `hawkbit.server.error.repo.actionNotActive` | 410 |
+| `hawkbit.server.error.quota.tooManyEntries` | 429 |
 
 ## Auth responses
 
