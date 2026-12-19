@@ -41,6 +41,7 @@ mod mgmt_target_filters;
 mod mgmt_target_groups;
 mod mgmt_targets;
 mod mgmt_tenant_alias;
+mod mgmt_type_keys;
 mod mgmt_types;
 mod mgmt_users;
 mod migrations;

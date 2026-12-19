@@ -33,6 +33,10 @@ decisions.
   signing-key hash and image version as module metadata (`mcuboot.keyhash`,
   `mcuboot.version`), shown by the new `raptorctl module get`, `ds get` and the
   console (#198)
+- Signing keys on software-module types (`/rest/v1/softwaremoduletypes/{id}/keys`,
+  `raptorctl module type key add|list|rm`): with keys registered, an upload must
+  be an MCUboot image signed by one (ECDSA P-256/P-384, Ed25519, RSA-2048/3072),
+  else `400`; `raptorctl publish` checks before creating the module (#197)
 - Action status code catalogue at `/rest/v1/action-status-codes` (hawkBit
   1.2.1): name, description and severity per code, and `/undocumented` for
   reported codes without an entry; opt-in `[action_status_codes]` puts codes on

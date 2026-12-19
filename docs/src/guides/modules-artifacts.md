@@ -57,8 +57,10 @@ image records only `mcuboot.version`.
 
 `raptorctl module get` and `ds get` and the console's module and
 distribution-set pages show the key hash, so you can see which key signed a
-release without downloading it and running `imgtool verify`. It is
-informational only: raptor does not verify the signature. To get the hash of a
+release without downloading it and running `imgtool verify`. These entries are
+informational only: to refuse images signed by any other key, register the key
+on the module type ([below](#rejecting-images-not-signed-by-a-registered-key)).
+To get the hash of a
 key to compare with, hash its raw public key with the image's algorithm
 (`sha384sum` or `sha512sum` for `--sha 384` or `--sha 512` images;
 `imgtool getpubhash` is always SHA-256):
@@ -80,6 +82,45 @@ imgtool getpub -k root-ed25519.pem -e raw -o key.pub && sha256sum key.pub
   When the module is full, raptor logs a warning and skips them; the upload
   still succeeds.
 - `targetVisible` is `false`, so devices don't see them.
+
+## Rejecting images not signed by a registered key
+
+Register public keys on a software-module type, and every artifact uploaded to
+a module of that type must be an MCUboot image signed by one of them. A type
+with no keys accepts anything, as before, so nothing changes until you add a
+key. Only public keys go to raptor; signing stays in the firmware build.
+
+```console
+$ imgtool getpub -k root-ec-p256.pem -e pem > root-ec-p256.pub.pem
+$ raptorctl module type key add firmware root-ec-p256.pub.pem
+added ecdsa-p256 key 89a46b07…2fca80 to module type firmware (key 1)
+$ raptorctl module type key list firmware
+$ raptorctl module type key rm firmware 89a4     # by id or key-hash prefix
+```
+
+Accepted keys are ECDSA P-256 and P-384, Ed25519, and RSA-2048 and RSA-3072, as
+SubjectPublicKeyInfo PEM (`BEGIN PUBLIC KEY`). The key hash shown is SHA-256,
+the `KEYHASH` of an image hashed with SHA-256 (`imgtool getpubhash -e raw | xxd -p`).
+
+On upload, raptor reads the header and TLVs, recomputes the image hash over the
+header, body and protected TLVs, and checks it against the image's hash TLV.
+It then verifies the signature with the registered key that the `KEYHASH` TLV
+names (or the `PUBKEY` TLV, hashed). The upload is refused with `400`, and
+nothing is stored, when the artifact:
+
+- is signed by a key that is not registered. The message names the image's
+  key hash and the registered ones, hashed with the image's algorithm
+- is unsigned, tampered with or truncated, or has a signature that does not
+  verify
+- is not an MCUboot image at all: a type with keys takes nothing else, so keep
+  rootfs images and `.swu` files on another type
+- is a pure Ed25519 image (`imgtool sign --pure`, `SIG_PURE` TLV), which raptor
+  does not support yet
+
+`raptorctl publish` runs the same check before it creates the module, through
+`POST /rest/v1/softwaremoduletypes/{id}/keys/verify`, so a refused image leaves
+nothing behind. Artifacts uploaded before a key was registered are not
+re-checked. This check needs no `[artifacts] inspect_mcuboot`.
 
 ## Content-addressed storage
 

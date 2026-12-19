@@ -78,10 +78,11 @@ pub async fn upload(
     Path(module_id): Path<i64>,
     mut mp: Multipart,
 ) -> Result<(StatusCode, Json<raptor_api_types::ArtifactRest>), AppError> {
-    crate::entity::software_module::Entity::find_by_id(module_id)
+    let module = crate::entity::software_module::Entity::find_by_id(module_id)
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("software module"))?;
+    let keys = crate::domain::mcuboot::TypeKeys::load(&st, module.type_id).await?;
     while let Some(field) = mp
         .next_field()
         .await
@@ -121,13 +122,16 @@ pub async fn upload(
                 "artifact {filename} already exists on module {module_id}"
             )));
         }
-        let meta = st
+        let sp = st
             .store
-            .store_bytes_stream(Box::pin(futures::stream::unfold(
+            .spool(Box::pin(futures::stream::unfold(
                 field,
                 |mut f| async move { f.chunk().await.transpose().map(|c| (c, f)) },
             )))
             .await?;
+        // Before commit, so a rejected file never reaches the store.
+        keys.check(&sp).await?;
+        let meta = st.store.commit(sp).await?;
         let a = artifact::ActiveModel {
             module_id: Set(module_id),
             filename: Set(filename),
