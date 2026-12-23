@@ -343,6 +343,73 @@ pub fn multipart_upload(uri: &str, filename: &str, content: &[u8]) -> Request<Bo
         .unwrap()
 }
 
+/// Multipart POST with the given parts, unauthenticated unless `auth` is set.
+pub fn multipart_parts(uri: &str, auth: Option<&str>, parts: &[(&str, &[u8])]) -> Request<Body> {
+    let mut body = Vec::new();
+    for (name, content) in parts {
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}\"\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    let mut b = Request::post(uri).header(
+        header::CONTENT_TYPE,
+        format!("multipart/form-data; boundary={BOUNDARY}"),
+    );
+    if let Some(a) = auth {
+        b = b.header(header::AUTHORIZATION, a);
+    }
+    b.body(Body::from(body)).unwrap()
+}
+
+/// setup() with `[diagnostics]` on, its other settings edited by `edit`.
+pub async fn setup_diagnostics(
+    edit: impl FnOnce(&mut raptor::config::DiagnosticsConfig),
+) -> (Router, AppState) {
+    setup_with(|c| {
+        c.diagnostics.enabled = true;
+        edit(&mut c.diagnostics);
+    })
+    .await
+}
+
+/// Posts a crash of `program` with a gzipped core and an optional log, as the
+/// device `cid`; returns its id.
+pub async fn post_crash(
+    app: &Router,
+    cid: &str,
+    program: &str,
+    core: &[u8],
+    log: Option<&[u8]>,
+) -> i64 {
+    let manifest = json!({"boot_id": "b1", "time": 5, "program": program}).to_string();
+    let mut parts = vec![("manifest", manifest.as_bytes()), ("coredump", core)];
+    parts.extend(log.map(|l| ("log", l)));
+    let uri = format!("/DEFAULT/diag/v1/{cid}/crashes");
+    let resp = app
+        .clone()
+        .oneshot(multipart_parts(&uri, None, &parts))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    body_json(resp).await["id"].as_i64().unwrap()
+}
+
+/// Bytes the server accepts as a gzipped core, distinct per `seed`.
+pub fn fake_core(seed: &str) -> Vec<u8> {
+    [b"\x1f\x8b\x08", seed.as_bytes()].concat()
+}
+
+/// Whether the artifact store holds a blob with this content.
+pub async fn blob_exists(st: &AppState, content: &[u8]) -> bool {
+    use sha2::Digest;
+    let sha = hex::encode(sha2::Sha256::digest(content));
+    st.store.exists(&sha).await.unwrap()
+}
+
 /// Unauthenticated GET, for DDI routes under the default anonymous config.
 pub fn ddi_get(uri: &str) -> Request<Body> {
     Request::get(uri).body(Body::empty()).unwrap()

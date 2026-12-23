@@ -165,3 +165,48 @@ pub fn action_status_code_rest(
         links: json!({"self": {"href": format!("{base}/rest/v1/action-status-codes/{}", c.id)}}),
     }
 }
+
+pub fn crash_report_rest(
+    r: &crate::entity::crash_report::Model,
+    cid: &str,
+    base: &str,
+) -> raptor_api_types::CrashReportRest {
+    let me = format!("{base}/rest/v1/targets/{cid}/crashes/{}", r.id);
+    let mut links = json!({"attachment": {"href": format!("{me}/attachment")}});
+    if r.log_sha256.is_some() {
+        links["log"] = json!({"href": format!("{me}/log")});
+    }
+    if let Some(ds) = r.ds_id {
+        links["distributionset"] = json!({"href": format!("{base}/rest/v1/distributionsets/{ds}")});
+    }
+    raptor_api_types::CrashReportRest {
+        id: r.id,
+        program: r.program.clone(),
+        signal: r.signal,
+        boot_id: r.boot_id.clone(),
+        uptime_ms: r.uptime_ms,
+        time: r.occurred_at,
+        software_version: r.software_version.clone(),
+        distribution_set_id: r.ds_id,
+        build_ids: serde_json::from_str(&r.build_ids).unwrap_or_default(),
+        attachment_type: r.attachment_type.clone(),
+        attachment_size: r.attachment_size,
+        attachment_sha256: r.attachment_sha256.clone(),
+        log_size: r.log_sha256.as_ref().map(|_| r.log_size),
+        log_sha256: r.log_sha256.clone(),
+        created_at: r.created_at,
+        links,
+    }
+}
+
+pub fn reboot_report_rest(
+    r: &crate::entity::reboot_report::Model,
+) -> raptor_api_types::RebootReportRest {
+    raptor_api_types::RebootReportRest {
+        id: r.id,
+        reason: r.reason.clone(),
+        boot_id: r.boot_id.clone(),
+        time: r.occurred_at,
+        created_at: r.created_at,
+    }
+}

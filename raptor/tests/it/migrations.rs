@@ -2,6 +2,16 @@ use migration::{Migrator, MigratorTrait};
 use raptor::entity::{distribution_set_type, software_module_type, target};
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database, EntityTrait};
 
+const AUTO_ASSIGNMENT: &str = "m20261215_000001_auto_assignment";
+
+/// How many migrations run before the one called `name`.
+fn before(name: &str) -> u32 {
+    Migrator::migrations()
+        .iter()
+        .position(|m| m.name() == name)
+        .expect("known migration") as u32
+}
+
 #[tokio::test]
 async fn migrations_apply_and_seed_types() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -98,8 +108,9 @@ async fn filter_auto_assignments_migrate_to_their_own_table() {
     use tower::ServiceExt;
 
     let db = crate::common::fresh_db().await;
-    let before = Migrator::migrations().len() as u32 - 1;
-    Migrator::up(&db, Some(before)).await.unwrap();
+    Migrator::up(&db, Some(before(AUTO_ASSIGNMENT)))
+        .await
+        .unwrap();
     for sql in [
         "INSERT INTO distribution_set (id, type_id, name, version, required_migration_step, \
          complete, invalid, created_at, updated_at) \
@@ -180,7 +191,8 @@ async fn auto_assignment_migration_down_restores_filter_columns() {
     ] {
         db.execute_unprepared(sql).await.unwrap();
     }
-    Migrator::down(&db, Some(1)).await.unwrap();
+    let undo = Migrator::migrations().len() as u32 - before(AUTO_ASSIGNMENT);
+    Migrator::down(&db, Some(undo)).await.unwrap();
     let rows = db
         .query_all_raw(Statement::from_string(
             db.get_database_backend(),

@@ -2,10 +2,10 @@
 //! release retention: the DB rows go first (in the caller's transaction), and
 //! the blobs they referenced are collected only after that commits.
 
-use crate::entity::{artifact, sm_metadata, software_module};
+use crate::entity::{artifact, crash_report, sm_metadata, software_module};
 use crate::error::AppError;
 use crate::state::AppState;
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 /// Deletes a software module's own rows — artifacts, metadata, the module —
 /// and returns the sha256 of every artifact it held, for [`gc_blob`] once the
@@ -36,14 +36,22 @@ pub(crate) async fn delete_module_rows<C: ConnectionTrait>(
     Ok(shas)
 }
 
-/// Remove a blob from the store if no artifact rows reference its sha256
-/// anymore, returning whether it went. Irreversible: only call once the DB
+/// Remove a blob from the store if no artifact or crash report references its
+/// sha256 anymore, returning whether it went. Irreversible: only call once the DB
 /// deletes that dropped the rows are committed.
 pub(crate) async fn gc_blob(st: &AppState, sha256: &str) -> Result<bool, AppError> {
     let refs = artifact::Entity::find()
         .filter(artifact::Column::Sha256.eq(sha256))
         .count(&st.db)
-        .await?;
+        .await?
+        + crash_report::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(crash_report::Column::AttachmentSha256.eq(sha256))
+                    .add(crash_report::Column::LogSha256.eq(sha256)),
+            )
+            .count(&st.db)
+            .await?;
     if refs == 0 {
         st.store.remove(sha256).await?;
     }

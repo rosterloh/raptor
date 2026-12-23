@@ -64,6 +64,7 @@ Copy the output into `mgmt.password_hash`.
 | `[quota]` | per-entity growth caps mirroring hawkBit's; `0` disables one |
 | `[artifacts]` | `inspect_mcuboot`: record an MCUboot image's version and signing-key hash on upload; off by default |
 | `[cleanup]` | automatic deletion of old closed actions; off by default |
+| `[diagnostics]` | crash and reboot reports from devices; off by default |
 | `[retention]` | `keep_releases`: keep the newest N releases per distribution-set name and delete older ones with their artifacts; unset by default |
 | `[mgmt]` | Management API / web console admin: `username`, `password_hash` |
 | `[storage]` | where artifact blobs live: local disk (default) or an S3-compatible bucket |
