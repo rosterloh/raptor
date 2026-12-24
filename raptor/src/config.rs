@@ -69,6 +69,9 @@ pub struct Config {
     /// hard-delete the rest. Off by default.
     #[serde(default)]
     pub retention: RetentionConfig,
+    /// Crash and reboot reports from devices. Off by default.
+    #[serde(default)]
+    pub diagnostics: DiagnosticsConfig,
     /// Codes the server writes on the action statuses it creates itself
     /// (hawkBit's `action.status.code.*` tenant keys). All unset by default.
     #[serde(default)]
@@ -386,6 +389,39 @@ impl Default for RetentionConfig {
 
 fn default_retention_interval_secs() -> u64 {
     3600
+}
+
+/// `[diagnostics]`: crash and reboot reports posted by devices under
+/// `/{tenant}/diag/v1/...`. A raptor extension with no hawkBit equivalent.
+/// `0` turns off any limit or retention rule, as in `[quota]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiagnosticsConfig {
+    /// Off: the device routes don't exist and the retention sweep doesn't run.
+    pub enabled: bool,
+    /// Crash reports stored per target in any hour; `429` beyond.
+    pub max_crashes_per_hour: u32,
+    /// Largest core or stacktrace accepted, in bytes; `429` beyond.
+    pub max_attachment_size: u64,
+    /// Days a report is kept, from when raptor received it.
+    pub retention_days: u32,
+    /// Bytes of crash data kept across all targets; oldest reports go first.
+    pub max_total_bytes: u64,
+    /// How often the retention sweep runs, in seconds.
+    pub interval_secs: u64,
+}
+
+impl Default for DiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_crashes_per_hour: 10,
+            max_attachment_size: 32 * 1024 * 1024,
+            retention_days: 30,
+            max_total_bytes: 1024 * 1024 * 1024,
+            interval_secs: 3600,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -814,6 +850,7 @@ password_hash = "$argon2id$fake"
             assert_eq!(cfg.tenant, "DEFAULT");
             assert!(!cfg.rollout_approval_enabled);
             assert!(!cfg.auto_assignment_approval_enabled);
+            assert!(!cfg.diagnostics.enabled);
             assert!(!cfg.cleanup.enabled);
             assert_eq!(cfg.cleanup.action_expiry_days, 30);
             assert_eq!(cfg.retention.keep_releases, None);
@@ -1124,5 +1161,29 @@ password_hash = "$argon2id$fake"
             let schedule = parse_polling_schedule(configured).unwrap();
             assert_eq!(schedule.default.resolve(), configured);
         }
+    }
+
+    #[test]
+    fn diagnostics_section_keeps_unset_defaults_and_rejects_typos() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[diagnostics]\nenabled = true\nretention_days = 7\n"),
+            )?;
+            let d = Config::load(Some(std::path::Path::new("raptor.toml")))
+                .unwrap()
+                .diagnostics;
+            assert!(d.enabled);
+            assert_eq!(d.retention_days, 7);
+            assert_eq!(d.max_crashes_per_hour, 10);
+            assert_eq!(d.max_total_bytes, 1024 * 1024 * 1024);
+
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[diagnostics]\nretention_day = 7\n"),
+            )?;
+            assert!(Config::load(Some(std::path::Path::new("raptor.toml"))).is_err());
+            Ok(())
+        });
     }
 }

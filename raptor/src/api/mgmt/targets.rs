@@ -429,8 +429,12 @@ pub async fn delete(
         .filter(rollout_target_group::Column::TargetId.eq(t.id))
         .exec(&txn)
         .await?;
+    let blobs = crate::domain::diagnostics::delete_for_target(&txn, t.id).await?;
     t.delete(&txn).await?;
     txn.commit().await?;
+    for sha in blobs {
+        crate::domain::artifact::gc_blob(&st, &sha).await?;
+    }
     Ok(StatusCode::OK)
 }
 

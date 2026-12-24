@@ -15,6 +15,7 @@ raptor/
 │       ├── config.rs         # TOML + RAPTOR_* env overrides
 │       ├── api/
 │       │   ├── ddi/          # /{tenant}/controller/v1/... device handlers
+│       │   ├── diag.rs       # /{tenant}/diag/v1/... crash and reboot reports
 │       │   └── mgmt/         # /rest/v1/... operator handlers
 │       ├── domain/           # deployment state machine, rollouts, auto-assign
 │       ├── entity/           # SeaORM entities
@@ -41,7 +42,8 @@ raptor/
 ## Request path
 
 1. A request hits axum. A **tower middleware** enforces the right auth zone —
-   `ddi_auth` for `/{tenant}/controller/v1/...`, `mgmt_auth` for `/rest/v1/...`.
+   `ddi_auth` for `/{tenant}/controller/v1/...` and `/{tenant}/diag/v1/...`,
+   `mgmt_auth` for `/rest/v1/...`.
 2. The **handler** (`api/ddi` or `api/mgmt`) validates input and calls into the
    **domain** layer.
 3. The **domain** layer owns the rules — the action state machine, rollout
@@ -58,6 +60,9 @@ A single tokio task runs on a fixed interval
   action outcomes.
 - **Auto-assignment sweep** — assigns target-filter distribution sets to
   newly-matching targets.
+
+Optional sweeps run in their own tasks, hourly by default: `[cleanup]`,
+`[retention]` and `[diagnostics]`.
 
 ## Shared DTOs
 

@@ -160,6 +160,49 @@ anyway, and assigning it a current release fixes it. Up to 50 sets are retired
 per sweep, oldest first, so a first sweep over a long history drains over a few
 intervals.
 
+## `[diagnostics]` — crash and reboot reports
+
+Lets devices send crash and reboot reports, kept per target. A raptor
+extension, so nothing here is reported on `/rest/v1/system/configs`. See
+[Crash & Reboot Reports](../guides/diagnostics.md) for the device side.
+
+Off by default: without it the [device routes](ddi-api.md#diagnostics-raptor-extension)
+answer `404`.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | accept reports and run the retention sweep |
+| `max_crashes_per_hour` | integer | `10` | crash reports stored per target in any hour; the next is `429` |
+| `max_attachment_size` | integer (bytes) | `33554432` (32 MiB) | largest core or stacktrace, as uploaded (compressed); beyond it is `429` |
+| `retention_days` | integer | `30` | how long a report is kept, from when raptor received it |
+| `max_total_bytes` | integer (bytes) | `1073741824` (1 GiB) | crash data kept across **all** targets; the oldest reports go first |
+| `interval_secs` | integer | `3600` | how often the retention sweep runs |
+
+**`0` turns a limit or retention rule off**, as in `[quota]`. An unknown key is
+rejected at startup.
+
+```toml
+[diagnostics]
+enabled = true
+max_attachment_size = 8388608   # 8 MiB
+retention_days = 14
+```
+
+- The limits and `retention_days` go by raptor's clock, not the device's, which
+  may be wrong after a reset.
+- `max_total_bytes` is enforced by the sweep, so storage can pass it until the
+  next one. It adds up attachment and log sizes; a file two reports share is
+  stored once but counted twice. Because it is shared, one crashing device can
+  push out others' reports; `max_crashes_per_hour` limits how fast.
+- Reboot reports are a few dozen bytes each, have no hourly limit and only
+  expire by age.
+- Files go to the same store as artifacts ([`[storage]`](#storage--artifact-backend)),
+  and are deleted only when no artifact or other report has the same content.
+- Deleting a target deletes its reports. Deleting a distribution set keeps them
+  but clears their `distributionSetId`.
+- Turning `enabled` off again stops the sweep too. What is stored stays, and
+  stays readable.
+
 ## `[action_status_codes]` — server-written status codes
 
 Codes the server puts on the action statuses it writes itself, for clients

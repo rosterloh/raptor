@@ -25,6 +25,7 @@
 - [Tags](./guides/tags.md)
 - [Confirmation Flow](./guides/confirmation-flow.md)
 - [Reporting Success After Boot](./guides/reporting-success.md)
+- [Crash & Reboot Reports](./guides/diagnostics.md)
 - [Filtering with FIQL](./guides/fiql.md)
 - [Authentication](./guides/authentication.md)
 - [CLI & TUI (raptorctl)](./guides/cli.md)

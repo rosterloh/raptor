@@ -150,7 +150,7 @@ user` or the console's **Users** page. Each user has one of two roles:
 | Role | May |
 |---|---|
 | `admin` | everything, including managing users |
-| `read_only` | `GET`/`HEAD` on every Management API route (including the event stream) and log out |
+| `read_only` | `GET`/`HEAD` on every Management API route (including the event stream) and log out, except downloading [crash attachments and logs](./diagnostics.md) |
 
 Anything else a `read_only` user sends is answered `403` with hawkBit's
 `InsufficientPermissionException` body, before any handler runs, so a new

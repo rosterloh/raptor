@@ -1,7 +1,7 @@
 //! Assembles the axum `Router`: merges the mgmt and DDI routers (and the
 //! embedded UI, when built with `embed-ui`), and — when metrics export is
 //! enabled — layers request-metrics middleware. No route logic of its own;
-//! that lives in `api::mgmt` and `api::ddi`.
+//! that lives in `api::mgmt`, `api::ddi` and `api::diag`.
 
 use crate::metrics;
 use crate::state::AppState;
@@ -17,7 +17,8 @@ pub fn build_app(state: AppState) -> Router {
         .merge(crate::api::mgmt::login::routes())
         .merge(crate::api::mgmt::oidc::routes())
         .merge(crate::api::mgmt::router(state.clone()))
-        .merge(crate::api::ddi::router(state.clone()));
+        .merge(crate::api::ddi::router(state.clone()))
+        .merge(crate::api::diag::router(state.clone()));
     #[cfg(feature = "embed-ui")]
     let app = app
         .route("/ui", get(crate::ui::serve))
@@ -59,7 +60,7 @@ pub fn build_app(state: AppState) -> Router {
 
 /// Classify a matched route into a low-cardinality API label.
 fn api_group(route: &str) -> &'static str {
-    if route.contains("/controller/v1/") {
+    if route.contains("/controller/v1/") || route.contains("/diag/v1/") {
         metrics::API_DDI
     } else if route.starts_with("/rest/") {
         metrics::API_MGMT
