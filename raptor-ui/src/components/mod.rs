@@ -22,7 +22,7 @@ pub mod tag_chip;
 pub mod toast;
 pub mod ui;
 
-pub use badge::StatusBadge;
+pub use badge::{StatusBadge, VersionMismatchBadge};
 pub use chip::Chip;
 pub use colour_field::ColourField;
 pub use command_palette::CommandPalette;

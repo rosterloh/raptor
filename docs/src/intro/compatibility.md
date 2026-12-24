@@ -47,12 +47,12 @@ setups), not a hawkBit 1.x compatibility item — see the [Auth](#auth) table.
 | Actions (per-target and fleet-wide list/filter) | ✅ |
 | Rollouts (create/start/pause/resume/stop/delete, deploy groups) | ✅ |
 | Target filters + auto-assignment | ✅ |
-| Auto-assignments as a separate resource with approve/deny and lifecycle (hawkBit 1.2) | ❌ ([#211](https://github.com/rosterloh/raptor/issues/211)); auto-assignment on target filters still works |
+| Auto-assignments as a separate resource with approve/deny and lifecycle (hawkBit 1.2); `targetfilters/{id}/autoAssignDS` and `distributionsets/{id}/autoAssignTargetFilters` backed by it | ✅ (`weight` stored but has no effect: raptor has no action weights) |
 | `externalRef` on target DS assignment (hawkBit 1.2); raptor has no `distributionsets/{id}/assignedTargets` | ✅ |
 | Action `lastStatusCode` from device `status.code`, `q=lastStatusCode==` | ✅ |
 | Per-target auto-confirm | ✅ |
 | FIQL filter targets by auto-confirm status (`autoConfirm==`, hawkBit 1.1) | ✅ |
-| FIQL sub-entity id fields (`tag.id==`, `assignedDS.id==`, …, hawkBit 1.2) | ❌ ([#213](https://github.com/rosterloh/raptor/issues/213)) |
+| FIQL sub-entity id fields (`tag.id==`, `assignedDS.id==`, …, hawkBit 1.2) | ✅ |
 | Target groups (`group` attribute, `q=group==`) | ✅ |
 | Paging (`offset`/`limit`), `sort=`, `q=` FIQL on lists | ✅ |
 | Software-module / distribution-set / target **types** CRUD (composition drives `complete`; target-type/DS-type compatibility enforced) | ✅ |
@@ -60,11 +60,12 @@ setups), not a hawkBit 1.x compatibility item — see the [Auth](#auth) table.
 | Metadata endpoints (targets / modules / DS, `targetVisible` on module entries) | ✅ |
 | All four action types + force escalation (`PUT .../actions/{id}`) and force-quit (`DELETE ...?force=true`) | ✅ |
 | Rollout approval workflow (`rollout_approval_enabled`, approve/deny with remark; `raptorctl rollout approve\|deny`) | ✅ |
-| Dynamic rollouts (`dynamic`, `dynamicGroupTemplate`; trailing group absorbs newly-matching targets, rolls over at capacity, never self-completes) | ✅ (`amountGroups: 0` "pure dynamic" rollouts, with no static groups at all, are not accepted — [#147](https://github.com/rosterloh/raptor/issues/147)) |
+| Dynamic rollouts (`dynamic`, `dynamicGroupTemplate`; trailing group absorbs newly-matching targets, rolls over at capacity, never self-completes) | ✅ including `amountGroups: 0` "pure dynamic" rollouts; these require `dynamicGroupTemplate.targetCount` (`400` without it, where hawkBit fails with `500`) |
 | Maintenance windows on direct assignments | ✅ (hawkBit's own Management API has no `maintenanceWindow` field on rollout creation or target-filter auto-assignment to be at parity with — see [#116](https://github.com/rosterloh/raptor/issues/116)) |
 | Per-entity quotas (`[quota]`, hawkBit's defaults, `429` on breach) | ✅ |
 | Automatic action cleanup (`[cleanup]`, `action.cleanup.auto.*`) | ✅ (raptor additionally keeps rollout progress stable across a sweep, which upstream does not) |
 | Release retention (`[retention] keep_releases`: keep the newest N sets per name, hard-delete older ones and their artifacts) | raptor extension; hawkBit has no equivalent |
+| Crash and reboot reports (`[diagnostics]`, `/{tenant}/diag/v1/...`) | raptor extension, off by default; hawkBit has no equivalent |
 | Multi-assignment / action weights | removed upstream in hawkBit 0.10; not planned ([#10](https://github.com/rosterloh/raptor/issues/10)) |
 
 **Wire-format alignment with hawkBit 0.10:** successful deletes return `204 No

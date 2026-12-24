@@ -4,6 +4,7 @@
 
 use super::mappers::{DsRest, TargetRest};
 use super::targets::find_by_cid;
+use super::{MgmtBase, TenantPrefix};
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
 use crate::entity::{
@@ -12,11 +13,11 @@ use crate::entity::{
 use crate::error::AppError;
 use crate::fiql::Op;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms};
+use crate::util::now_ms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{TagCreate, TagRest, TagUpdate};
 use sea_orm::sea_query::{Expr as SqlExpr, Query as SqlQuery, SelectStatement, SimpleExpr};
@@ -75,8 +76,8 @@ pub fn routes() -> Router<AppState> {
 // JSON rendering (hawkBit `MgmtTag` shape)
 // --------------------------------------------------------------------------
 
-fn target_tag_rest(t: &target_tag::Model, assigned_count: i64) -> TagRest {
-    let base = format!("/rest/v1/targettags/{}", t.id);
+fn target_tag_rest(t: &target_tag::Model, assigned_count: i64, prefix: &str) -> TagRest {
+    let base = format!("{prefix}/rest/v1/targettags/{}", t.id);
     TagRest {
         id: t.id,
         name: t.name.clone(),
@@ -92,8 +93,8 @@ fn target_tag_rest(t: &target_tag::Model, assigned_count: i64) -> TagRest {
     }
 }
 
-fn ds_tag_rest(t: &ds_tag::Model, assigned_count: i64) -> TagRest {
-    let base = format!("/rest/v1/distributionsettags/{}", t.id);
+fn ds_tag_rest(t: &ds_tag::Model, assigned_count: i64, prefix: &str) -> TagRest {
+    let base = format!("{prefix}/rest/v1/distributionsettags/{}", t.id);
     TagRest {
         id: t.id,
         name: t.name.clone(),
@@ -190,6 +191,17 @@ pub(crate) fn tag_op(op: Op) -> Result<(bool, Op), AppError> {
     }
 }
 
+/// The tag column a `tag` field compares: `tag.id`, or the name for `tag.name`
+/// and plain `tag` (hawkBit 1.2.0 keeps the name as the default). hawkBit
+/// matches field names case-insensitively.
+fn tag_column<C>(field: &str, id: C, name: C) -> Option<C> {
+    match field.to_ascii_lowercase().as_str() {
+        "tag" | "tag.name" => Some(name),
+        "tag.id" => Some(id),
+        _ => None,
+    }
+}
+
 pub(crate) fn membership(owner: SqlExpr, owners: SelectStatement, positive: bool) -> SimpleExpr {
     if positive {
         owner.in_subquery(owners)
@@ -198,7 +210,7 @@ pub(crate) fn membership(owner: SqlExpr, owners: SelectStatement, positive: bool
     }
 }
 
-/// Compiles `tag==x` on `/rest/v1/targets` into
+/// Compiles `tag==x` (or `tag.name==x`, `tag.id==3`) on `/rest/v1/targets` into
 /// `target.id IN (SELECT target_id FROM target_tag_assignment
 ///                WHERE tag_id IN (SELECT id FROM target_tag WHERE name = 'x'))`.
 /// Two plain subqueries rather than a join keep the SQL identical on SQLite and
@@ -208,18 +220,12 @@ pub fn target_tag_field(
     op: &Op,
     values: &[String],
 ) -> Option<Result<SimpleExpr, AppError>> {
-    if field != "tag" {
-        return None;
-    }
-    Some(tag_op(*op).and_then(|(positive, name_op)| {
+    let col = tag_column(field, target_tag::Column::Id, target_tag::Column::Name)?;
+    Some(tag_op(*op).and_then(|(positive, cmp_op)| {
         let tag_ids = SqlQuery::select()
             .column(target_tag::Column::Id)
             .from(target_tag::Entity)
-            .and_where(crate::fiql::cmp_expr(
-                target_tag::Column::Name,
-                &name_op,
-                values,
-            )?)
+            .and_where(crate::fiql::cmp_expr(col, &cmp_op, values)?)
             .to_owned();
         let owners = SqlQuery::select()
             .column(target_tag_assignment::Column::TargetId)
@@ -240,18 +246,12 @@ pub fn ds_tag_field(
     op: &Op,
     values: &[String],
 ) -> Option<Result<SimpleExpr, AppError>> {
-    if field != "tag" {
-        return None;
-    }
-    Some(tag_op(*op).and_then(|(positive, name_op)| {
+    let col = tag_column(field, ds_tag::Column::Id, ds_tag::Column::Name)?;
+    Some(tag_op(*op).and_then(|(positive, cmp_op)| {
         let tag_ids = SqlQuery::select()
             .column(ds_tag::Column::Id)
             .from(ds_tag::Entity)
-            .and_where(crate::fiql::cmp_expr(
-                ds_tag::Column::Name,
-                &name_op,
-                values,
-            )?)
+            .and_where(crate::fiql::cmp_expr(col, &cmp_op, values)?)
             .to_owned();
         let owners = SqlQuery::select()
             .column(ds_tag_assignment::Column::DsId)
@@ -312,6 +312,7 @@ async fn load_target_tag(st: &AppState, id: i64) -> Result<target_tag::Model, Ap
 
 pub async fn target_tag_list(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TagRest>>, AppError> {
     let mut sel = target_tag::Entity::find();
@@ -325,7 +326,7 @@ pub async fn target_tag_list(
     let counts = target_tag_counts(&st.db, &ids).await?;
     Ok(Json(Paged::new(
         rows.iter()
-            .map(|t| target_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0)))
+            .map(|t| target_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0), &prefix))
             .collect(),
         total,
     )))
@@ -333,6 +334,7 @@ pub async fn target_tag_list(
 
 pub async fn target_tag_one(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<TagRest>, AppError> {
     let t = load_target_tag(&st, id).await?;
@@ -341,11 +343,12 @@ pub async fn target_tag_one(
         .get(&t.id)
         .copied()
         .unwrap_or(0);
-    Ok(Json(target_tag_rest(&t, count)))
+    Ok(Json(target_tag_rest(&t, count, &prefix)))
 }
 
 pub async fn target_tag_create(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Json(body): Json<Vec<TagCreate>>,
 ) -> Result<(StatusCode, Json<Vec<TagRest>>), AppError> {
     // Validate every item before writing so a clash can't leave a partial batch.
@@ -382,13 +385,14 @@ pub async fn target_tag_create(
         }
         .insert(&st.db)
         .await?;
-        out.push(target_tag_rest(&t, 0));
+        out.push(target_tag_rest(&t, 0, &prefix));
     }
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 pub async fn target_tag_update(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
     Json(u): Json<TagUpdate>,
 ) -> Result<Json<TagRest>, AppError> {
@@ -422,7 +426,7 @@ pub async fn target_tag_update(
         .get(&tag_id)
         .copied()
         .unwrap_or(0);
-    Ok(Json(target_tag_rest(&updated, count)))
+    Ok(Json(target_tag_rest(&updated, count, &prefix)))
 }
 
 /// Deleting a tag drops its assignments; the tagged targets stay.
@@ -441,7 +445,7 @@ pub async fn target_tag_delete(
 
 pub async fn target_tag_assigned(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path(id): Path<i64>,
     Query(p): Query<ListParams>,
@@ -453,7 +457,6 @@ pub async fn target_tag_assigned(
     }
     sel = apply_sort(sel, &p.sort, &super::targets::fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
-    let base = base_url(&st.cfg, &headers);
     let interval = st.cfg.ddi.polling_duration();
     Ok(Json(Paged::new(
         rows.iter()
@@ -470,6 +473,7 @@ pub async fn target_tag_assigned(
 /// otherwise cost a request per tag.
 pub async fn tags_of_target(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(cid): Path<String>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TagRest>>, AppError> {
@@ -488,7 +492,7 @@ pub async fn tags_of_target(
     let counts = target_tag_counts(&st.db, &ids).await?;
     Ok(Json(Paged::new(
         rows.iter()
-            .map(|t| target_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0)))
+            .map(|t| target_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0), &prefix))
             .collect(),
         total,
     )))
@@ -517,7 +521,7 @@ async fn assign_target(st: &AppState, tag_id: i64, cid: &str) -> Result<target::
 /// of controller ids. Returns the affected targets.
 pub async fn target_tag_assign_many(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path(id): Path<i64>,
     Json(cids): Json<Vec<String>>,
@@ -527,7 +531,6 @@ pub async fn target_tag_assign_many(
     for cid in &cids {
         find_by_cid(&st.db, cid).await?;
     }
-    let base = base_url(&st.cfg, &headers);
     let interval = st.cfg.ddi.polling_duration();
     let mut out = Vec::with_capacity(cids.len());
     for cid in &cids {
@@ -540,7 +543,7 @@ pub async fn target_tag_assign_many(
 /// `POST /rest/v1/targettags/{id}/assigned/{cid}` — assign a single target.
 pub async fn target_tag_assign_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path((id, cid)): Path<(i64, String)>,
 ) -> Result<Json<TargetRest>, AppError> {
@@ -549,7 +552,7 @@ pub async fn target_tag_assign_one(
     Ok(Json(super::mappers::target_rest(
         &t,
         st.cfg.ddi.polling_duration(),
-        &base_url(&st.cfg, &headers),
+        &base,
         who.role,
     )))
 }
@@ -613,6 +616,7 @@ async fn load_ds(st: &AppState, id: i64) -> Result<distribution_set::Model, AppE
 
 pub async fn ds_tag_list(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TagRest>>, AppError> {
     let mut sel = ds_tag::Entity::find();
@@ -626,7 +630,7 @@ pub async fn ds_tag_list(
     let counts = ds_tag_counts(&st.db, &ids).await?;
     Ok(Json(Paged::new(
         rows.iter()
-            .map(|t| ds_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0)))
+            .map(|t| ds_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0), &prefix))
             .collect(),
         total,
     )))
@@ -634,6 +638,7 @@ pub async fn ds_tag_list(
 
 pub async fn ds_tag_one(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<TagRest>, AppError> {
     let t = load_ds_tag(&st, id).await?;
@@ -642,11 +647,12 @@ pub async fn ds_tag_one(
         .get(&t.id)
         .copied()
         .unwrap_or(0);
-    Ok(Json(ds_tag_rest(&t, count)))
+    Ok(Json(ds_tag_rest(&t, count, &prefix)))
 }
 
 pub async fn ds_tag_create(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Json(body): Json<Vec<TagCreate>>,
 ) -> Result<(StatusCode, Json<Vec<TagRest>>), AppError> {
     let mut seen = std::collections::HashSet::new();
@@ -682,13 +688,14 @@ pub async fn ds_tag_create(
         }
         .insert(&st.db)
         .await?;
-        out.push(ds_tag_rest(&t, 0));
+        out.push(ds_tag_rest(&t, 0, &prefix));
     }
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 pub async fn ds_tag_update(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
     Json(u): Json<TagUpdate>,
 ) -> Result<Json<TagRest>, AppError> {
@@ -722,7 +729,7 @@ pub async fn ds_tag_update(
         .get(&tag_id)
         .copied()
         .unwrap_or(0);
-    Ok(Json(ds_tag_rest(&updated, count)))
+    Ok(Json(ds_tag_rest(&updated, count, &prefix)))
 }
 
 pub async fn ds_tag_delete(
@@ -740,7 +747,7 @@ pub async fn ds_tag_delete(
 
 pub async fn ds_tag_assigned(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<DsRest>>, AppError> {
@@ -751,7 +758,6 @@ pub async fn ds_tag_assigned(
     }
     sel = apply_sort(sel, &p.sort, &super::distribution_sets::fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
-    let base = base_url(&st.cfg, &headers);
     let mut content = Vec::with_capacity(rows.len());
     for ds in &rows {
         content.push(super::distribution_sets::ds_with_modules(&st, ds, &base).await?);
@@ -763,6 +769,7 @@ pub async fn ds_tag_assigned(
 /// raptor extension, see [`tags_of_target`].
 pub async fn tags_of_ds(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TagRest>>, AppError> {
@@ -781,7 +788,7 @@ pub async fn tags_of_ds(
     let counts = ds_tag_counts(&st.db, &ids).await?;
     Ok(Json(Paged::new(
         rows.iter()
-            .map(|t| ds_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0)))
+            .map(|t| ds_tag_rest(t, counts.get(&t.id).copied().unwrap_or(0), &prefix))
             .collect(),
         total,
     )))
@@ -812,7 +819,7 @@ async fn assign_ds_tag(
 /// JSON array of distribution set ids.
 pub async fn ds_tag_assign_many(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Json(ds_ids): Json<Vec<i64>>,
 ) -> Result<Json<Vec<DsRest>>, AppError> {
@@ -820,7 +827,6 @@ pub async fn ds_tag_assign_many(
     for ds_id in &ds_ids {
         load_ds(&st, *ds_id).await?;
     }
-    let base = base_url(&st.cfg, &headers);
     let mut out = Vec::with_capacity(ds_ids.len());
     for ds_id in &ds_ids {
         let ds = assign_ds_tag(&st, tag.id, *ds_id).await?;
@@ -831,13 +837,13 @@ pub async fn ds_tag_assign_many(
 
 pub async fn ds_tag_assign_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path((id, ds_id)): Path<(i64, i64)>,
 ) -> Result<Json<DsRest>, AppError> {
     let tag = load_ds_tag(&st, id).await?;
     let ds = assign_ds_tag(&st, tag.id, ds_id).await?;
     Ok(Json(
-        super::distribution_sets::ds_with_modules(&st, &ds, &base_url(&st.cfg, &headers)).await?,
+        super::distribution_sets::ds_with_modules(&st, &ds, &base).await?,
     ))
 }
 
@@ -928,6 +934,26 @@ mod tests {
         let s = target_sql("tag==beta;updateStatus==in_sync");
         assert!(s.contains("AND"), "{s}");
         assert!(s.contains("\"update_status\") = 'in_sync'"), "{s}");
+    }
+
+    #[test]
+    fn tag_sub_attributes() {
+        // `tag` keeps meaning the name.
+        assert_eq!(target_sql("tag==beta"), target_sql("tag.name==beta"));
+        let s = target_sql("Tag.Id==3");
+        assert!(s.contains("\"target_tag\".\"id\" = 3"), "{s}");
+        assert!(!s.contains("\"target_tag\".\"name\""), "{s}");
+        for bad in ["tag.id==beta", "tag.colour==red"] {
+            let expr = crate::fiql::parse(bad).unwrap();
+            assert!(matches!(
+                crate::fiql::to_condition_ext(
+                    &expr,
+                    &crate::api::mgmt::targets::fiql_map,
+                    &target_tag_field
+                ),
+                Err(AppError::BadRequest(_))
+            ));
+        }
     }
 
     #[test]

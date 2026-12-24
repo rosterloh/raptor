@@ -157,7 +157,10 @@ pub async fn target(c: &Client, cmd: TargetCmd, json: bool) -> Result<()> {
                     vec![
                         t.controller_id.clone(),
                         t.name.clone(),
-                        t.update_status.clone(),
+                        match &t.version_mismatch {
+                            Some(m) => format!("{} ≠ reports {}", t.update_status, m.reported),
+                            None => t.update_status.clone(),
+                        },
                         t.assigned_ds
                             .as_ref()
                             .map(|d| format!("{}:{}", d.name, d.version))
@@ -203,6 +206,12 @@ pub async fn target(c: &Client, cmd: TargetCmd, json: bool) -> Result<()> {
                     .map(|d| format!("{}:{}", d.name, d.version))
                     .unwrap_or_else(|| "-".into())
             );
+            if let Some(m) = &t.version_mismatch {
+                println!(
+                    "version       ≠ reports {}, installed set is {}",
+                    m.reported, m.expected
+                );
+            }
             println!(
                 "tags          {}",
                 if t.tags.is_empty() {
@@ -607,6 +616,9 @@ pub enum ModuleCmd {
         #[arg(short = 'q', long)]
         query: Option<String>,
     },
+    /// Show a module, its artifacts and, for a signed MCUboot image, the
+    /// signing-key hash and image version
+    Get { module_id: i64 },
     Create {
         #[arg(long)]
         name: String,
@@ -647,6 +659,32 @@ pub async fn module(c: &Client, cmd: ModuleCmd, json: bool) -> Result<()> {
                 })
                 .collect::<Vec<_>>();
             table(&["ID", "NAME", "VERSION", "TYPE"], &rows);
+        }
+        ModuleCmd::Get { module_id } => {
+            let m = api::modules::get(c, module_id).await?;
+            if json {
+                return print_json(&m);
+            }
+            let artifacts = api::modules::artifact_list(c, module_id).await?;
+            let mcuboot = api::modules::mcuboot(c, module_id).await?;
+            println!("id           {}", m.id);
+            println!("name         {}:{}", m.name, m.version);
+            println!("type         {}", m.module_type);
+            println!("vendor       {}", opt(&m.vendor));
+            println!("signing key  {}", opt(&mcuboot.keyhash));
+            println!("mcuboot      {}", opt(&mcuboot.version));
+            println!(
+                "artifacts    {}",
+                if artifacts.is_empty() {
+                    "-".to_string()
+                } else {
+                    artifacts
+                        .iter()
+                        .map(|a| format!("{} ({} B)", a.provided_filename, a.size))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            );
         }
         ModuleCmd::Create {
             name,
@@ -878,6 +916,11 @@ pub async fn ds(c: &Client, cmd: DsCmd, json: bool) -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            for m in &d.modules {
+                if let Some(k) = api::modules::mcuboot(c, m.id).await?.keyhash {
+                    println!("signing key  {}:{}  {k}", m.name, m.version);
+                }
+            }
         }
         DsCmd::Create {
             name,
@@ -1354,7 +1397,8 @@ pub struct RolloutCreateArgs {
     /// FIQL query selecting the targets, e.g. `tag==prod`
     #[arg(long)]
     filter: String,
-    /// Number of static groups the matching targets are split into
+    /// Number of static groups the matching targets are split into; 0, with
+    /// `--dynamic` and `--dynamic-count`, for a pure dynamic rollout
     #[arg(long)]
     groups: i64,
     /// Percent of a group that must succeed before the next one starts
@@ -1381,7 +1425,7 @@ pub struct RolloutCreateArgs {
     #[arg(long, requires = "dynamic", allow_hyphen_values = true)]
     dynamic_suffix: Option<String>,
     /// Targets one dynamic group takes before the next opens (default: the
-    /// size of the last static group)
+    /// size of the last static group; required with `--groups 0`)
     #[arg(long, requires = "dynamic")]
     dynamic_count: Option<i64>,
 }

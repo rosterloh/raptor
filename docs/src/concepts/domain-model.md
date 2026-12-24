@@ -17,7 +17,7 @@ SoftwareModuleType        DistributionSetType
    content-addressed  TargetAttribute  ActionStatus
                                         (+ messages)
               Rollout ──< RolloutGroup >── RolloutTargetGroup
-              TargetFilter (optional auto-assign DS)
+              TargetFilter ──? AutoAssignment ──> DistributionSet
 ```
 
 ## Core entities
@@ -27,6 +27,9 @@ SoftwareModuleType        DistributionSetType
   the last poll time and request address, an `auto_confirm` flag, and pointers to
   its assigned and installed distribution sets.
 - **TargetAttribute** — key/value pairs a device reports via DDI `configData`.
+- **CrashReport** / **RebootReport** — what a device sent under
+  [`[diagnostics]`](../guides/diagnostics.md). A crash's attachment and log are
+  blobs in the artifact store, counted as references alongside artifact rows.
 - **SoftwareModule** — a named, versioned unit of a seeded type (`os`,
   `firmware`, `runtime`, `application`). Owns artifacts.
 - **Artifact** — a file (filename, size, sha1/md5/sha256) belonging to one
@@ -51,8 +54,10 @@ SoftwareModuleType        DistributionSetType
 
 ## Target filters
 
-- **TargetFilter** — a saved FIQL query with an optional attached auto-assign
-  distribution set and action type. Drives
+- **TargetFilter** — a saved FIQL query.
+- **AutoAssignment** — a FIQL query and distribution set assigned to every
+  matching target, with an approval gate and start/pause/resume. A filter's
+  auto-assign DS is an auto-assignment linked to it. See
   [auto-assignment](../guides/target-filters.md).
 
 ## Seeded types

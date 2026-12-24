@@ -3,6 +3,7 @@
 //! re-evaluation of auto-assign target filters since attributes changed.
 
 use crate::auth::ddi::AuthKind;
+use crate::domain::version_check;
 use crate::entity::target_attribute;
 use crate::error::AppError;
 use crate::state::AppState;
@@ -43,6 +44,9 @@ pub async fn put_config_data(
     );
     let t = super::root::get_or_register(&st, &cid, auth, addr.as_deref()).await?;
     check_attribute_lengths(&body.data)?;
+    let before = version_check::mismatches(&st, std::slice::from_ref(&t))
+        .await?
+        .remove(&t.id);
 
     // `replace` starts from an empty set, so only what the request carries
     // counts; `merge` adds to what is already there. `remove` only deletes.
@@ -107,16 +111,33 @@ pub async fn put_config_data(
             }
         }
     }
+    let after = version_check::mismatches(&st, std::slice::from_ref(&t))
+        .await?
+        .remove(&t.id);
+    if after != before {
+        if let Some(m) = &after {
+            tracing::warn!(
+                controller_id = %t.controller_id,
+                reported = %m.reported,
+                expected = %m.expected,
+                "device reports a different version than its installed set"
+            );
+        }
+        crate::domain::deployment::publish_target(&st, &t.controller_id);
+    }
     // Attributes have arrived: stop advertising the configData link until an
-    // operator asks for them again (hawkBit `requestAttributes`).
-    if t.request_attributes {
+    // operator asks for them again (hawkBit `requestAttributes`). A version
+    // mismatch keeps it, so a report sent before a reboot is followed by one
+    // from the image the device actually booted.
+    let keep_asking = after.is_some();
+    if t.request_attributes != keep_asking {
         let mut am: crate::entity::target::ActiveModel = t.clone().into();
-        am.request_attributes = Set(false);
+        am.request_attributes = Set(keep_asking);
         am.update(&st.db).await?;
     }
     // Attribute changes can flip a target into a saved filter's match set;
     // re-evaluate auto-assign filters against it (no-op when none apply).
-    crate::domain::target_filter::auto_assign_for_target(&st, &t).await?;
+    crate::domain::auto_assignment::auto_assign_for_target(&st, &t).await?;
     Ok(StatusCode::OK)
 }
 

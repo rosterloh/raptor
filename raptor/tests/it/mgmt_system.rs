@@ -66,6 +66,19 @@ async fn rollout_approval_config_reflects_the_toggle() {
 }
 
 #[tokio::test]
+async fn auto_assignment_approval_config_reflects_the_toggle() {
+    let key = "/rest/v1/system/configs/auto.assignment.approval.enabled";
+
+    let (app, _) = common::setup().await;
+    let off = common::body_json(app.oneshot(common::req("GET", key, None)).await.unwrap()).await;
+    assert_eq!(off["value"], false);
+
+    let (app, _) = common::setup_with(|c| c.auto_assignment_approval_enabled = true).await;
+    let on = common::body_json(app.oneshot(common::req("GET", key, None)).await.unwrap()).await;
+    assert_eq!(on["value"], true);
+}
+
+#[tokio::test]
 async fn tenant_config_writes_forbidden() {
     let (app, _) = common::setup().await;
     for method in ["PUT", "DELETE"] {

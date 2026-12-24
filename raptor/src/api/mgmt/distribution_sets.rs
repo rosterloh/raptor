@@ -1,6 +1,7 @@
 //! Distribution set CRUD (`/rest/v1/distributionsets`), module assignment, and
 //! invalidation. Metadata sub-resources live in `metadata`.
 
+use super::MgmtBase;
 use super::mappers::{DsRest, SmRest, ds_rest};
 use super::software_modules::type_keys;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
@@ -9,17 +10,19 @@ use crate::entity::{
     action, distribution_set, distribution_set_type, ds_module, ds_type_module, software_module,
 };
 use crate::error::AppError;
+use crate::fiql::Op;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms};
+use crate::util::now_ms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{DsCreate, DsInvalidate, DsUpdate, ModuleRef};
+use sea_orm::sea_query::{Expr as SqlExpr, Query as SqlQuery, SelectStatement, SimpleExpr};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    TransactionTrait,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, ExprTrait, PaginatorTrait,
+    QueryFilter, TransactionTrait,
 };
 use std::collections::HashSet;
 
@@ -52,10 +55,107 @@ pub fn fiql_map(f: &str) -> Option<distribution_set::Column> {
 }
 
 /// Compiles a FIQL query over distribution sets, including the joined `tag`
-/// field (`tag==beta`).
+/// (`tag==beta`, `tag.id==3`) and `type` (`type==os`, `type.id==1`) fields.
 pub fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
     let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
-    crate::fiql::to_condition_ext(&expr, &fiql_map, &super::tags::ds_tag_field)
+    let virtual_field = |field: &str, op: &Op, values: &[String]| {
+        super::tags::ds_tag_field(field, op, values).or_else(|| type_field(field, op, values))
+    };
+    crate::fiql::to_condition_ext(&expr, &fiql_map, &virtual_field)
+}
+
+/// `fk` points at no more than one row: `fk IN (<ids>)`, where `ids` builds
+/// the subquery for the (un-negated) operator it is given. `!=` and `=out=`
+/// become "not one of those rows, or none", matching hawkBit, whose left join
+/// lets a null reference satisfy a negation.
+fn to_one(
+    fk: SqlExpr,
+    op: Op,
+    ids: impl FnOnce(Op) -> Result<SelectStatement, AppError>,
+) -> Result<SimpleExpr, AppError> {
+    let (positive, op) = match op {
+        Op::Ne => (false, Op::Eq),
+        Op::Out => (false, Op::In),
+        op => (true, op),
+    };
+    let ids = ids(op)?;
+    Ok(if positive {
+        fk.in_subquery(ids)
+    } else {
+        fk.clone().is_null().or(fk.not_in_subquery(ids))
+    })
+}
+
+/// The type column a distribution set's `type` field compares: `type.id`,
+/// `type.name`, or the key for `type.key` and bare `type` (hawkBit's default).
+/// hawkBit matches field names case-insensitively.
+fn type_column(field: &str) -> Option<distribution_set_type::Column> {
+    match field.to_ascii_lowercase().as_str() {
+        "type" | "type.key" => Some(distribution_set_type::Column::Key),
+        "type.id" => Some(distribution_set_type::Column::Id),
+        "type.name" => Some(distribution_set_type::Column::Name),
+        _ => None,
+    }
+}
+
+/// `distribution_set.type_id IN (SELECT id FROM distribution_set_type WHERE …)`.
+fn type_expr(
+    col: distribution_set_type::Column,
+    op: Op,
+    values: &[String],
+) -> Result<SimpleExpr, AppError> {
+    let fk = SqlExpr::col((distribution_set::Entity, distribution_set::Column::TypeId));
+    to_one(fk, op, |op| {
+        Ok(SqlQuery::select()
+            .column(distribution_set_type::Column::Id)
+            .from(distribution_set_type::Entity)
+            .and_where(crate::fiql::cmp_expr(col, &op, values)?)
+            .to_owned())
+    })
+}
+
+fn type_field(field: &str, op: &Op, values: &[String]) -> Option<Result<SimpleExpr, AppError>> {
+    Some(type_expr(type_column(field)?, *op, values))
+}
+
+/// The sub-attributes of a referenced distribution set.
+#[derive(Clone, Copy)]
+enum DsField {
+    Own(distribution_set::Column),
+    Type(distribution_set_type::Column),
+}
+
+/// `<prefix>.<sub>`: the distribution set another entity references through
+/// `fk` (`assignedDS.`, `distributionSet.`, ...), queried by `id`, `name`,
+/// `version` or the `type` fields. `prefix` is lowercase without the dot and
+/// `field` matches case-insensitively. `None` when `field` is anything else, so
+/// it reports as an unknown field.
+pub fn ds_ref_field(
+    prefix: &str,
+    fk: SqlExpr,
+    field: &str,
+    op: &Op,
+    values: &[String],
+) -> Option<Result<SimpleExpr, AppError>> {
+    let lower = field.to_ascii_lowercase();
+    let sub = lower.strip_prefix(prefix)?.strip_prefix('.')?;
+    let attr = match sub {
+        "id" => DsField::Own(distribution_set::Column::Id),
+        "name" => DsField::Own(distribution_set::Column::Name),
+        "version" => DsField::Own(distribution_set::Column::Version),
+        other => DsField::Type(type_column(other)?),
+    };
+    Some(to_one(fk, *op, |op| {
+        let pred = match attr {
+            DsField::Own(col) => crate::fiql::cmp_expr(col, &op, values)?,
+            DsField::Type(col) => type_expr(col, op, values)?,
+        };
+        Ok(SqlQuery::select()
+            .column(distribution_set::Column::Id)
+            .from(distribution_set::Entity)
+            .and_where(pred)
+            .to_owned())
+    }))
 }
 
 /// A distribution set is `complete` when every mandatory software-module type of
@@ -140,7 +240,7 @@ pub async fn ds_with_modules(
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Json(body): Json<Vec<DsCreate>>,
 ) -> Result<(StatusCode, Json<Vec<DsRest>>), AppError> {
     // Phase 1: Validate all items first (no writes)
@@ -199,7 +299,6 @@ pub async fn create(
     }
 
     // Phase 2: Insert all items
-    let base = base_url(&st.cfg, &headers);
     let mut out = Vec::with_capacity(body.len());
     for c in body {
         let ty = distribution_set_type::Entity::find()
@@ -243,10 +342,9 @@ pub async fn create(
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<DsRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut sel = distribution_set::Entity::find();
     if let Some(q) = &p.q {
         sel = sel.filter(condition(q)?);
@@ -262,21 +360,19 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<DsRest>, AppError> {
     let ds = distribution_set::Entity::find_by_id(id)
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("distribution set"))?;
-    Ok(Json(
-        ds_with_modules(&st, &ds, &base_url(&st.cfg, &headers)).await?,
-    ))
+    Ok(Json(ds_with_modules(&st, &ds, &base).await?))
 }
 
 pub async fn update(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Json(body): Json<DsUpdate>,
 ) -> Result<Json<DsRest>, AppError> {
@@ -317,9 +413,7 @@ pub async fn update(
     }
     am.updated_at = Set(now_ms());
     let ds = am.update(&st.db).await?;
-    Ok(Json(
-        ds_with_modules(&st, &ds, &base_url(&st.cfg, &headers)).await?,
-    ))
+    Ok(Json(ds_with_modules(&st, &ds, &base).await?))
 }
 
 /// `POST /rest/v1/distributionsets/{id}/invalidate` — see
@@ -415,7 +509,7 @@ pub async fn assign_modules(
 
 pub async fn assigned_modules(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Query(_p): Query<ListParams>,
 ) -> Result<Json<Paged<SmRest>>, AppError> {
@@ -423,7 +517,76 @@ pub async fn assigned_modules(
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("distribution set"))?;
-    let mods = load_modules(&st, id, &base_url(&st.cfg, &headers)).await?;
+    let mods = load_modules(&st, id, &base).await?;
     let total = mods.len() as u64;
     Ok(Json(Paged::new(mods, total)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::target;
+    use sea_orm::{QueryTrait, sea_query::SimpleExpr};
+
+    fn target_sql(q: &str) -> String {
+        target::Entity::find()
+            .filter(crate::api::mgmt::targets::condition(q).unwrap())
+            .build(sea_orm::DatabaseBackend::Sqlite)
+            .to_string()
+    }
+
+    #[test]
+    fn nested_type_defaults_to_the_key() {
+        let s = target_sql("assignedDS.type==os");
+        assert_eq!(s, target_sql("assignedDS.type.key==os"));
+        assert!(
+            s.contains("\"target\".\"assigned_ds_id\" IN (SELECT"),
+            "{s}"
+        );
+        assert!(
+            s.contains("LOWER(\"distribution_set_type\".\"key\") = 'os'"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn id_sub_attribute_is_numeric() {
+        let s = target_sql("installedDS.id==7");
+        assert!(s.contains("\"distribution_set\".\"id\" = 7"), "{s}");
+        assert!(matches!(
+            crate::api::mgmt::targets::condition("installedDS.id==x"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn negation_also_matches_no_reference() {
+        let s = target_sql("assignedDS.name!=a");
+        assert!(
+            s.contains("\"target\".\"assigned_ds_id\" IS NULL OR \"target\".\"assigned_ds_id\" NOT IN (SELECT"),
+            "{s}"
+        );
+        // The inner comparison stays positive.
+        assert!(
+            s.contains("LOWER(\"distribution_set\".\"name\") = 'a'"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn unknown_sub_attributes_are_not_claimed() {
+        let fk = || SqlExpr::col((target::Entity, target::Column::AssignedDsId));
+        let none = |field: &str| -> Option<Result<SimpleExpr, AppError>> {
+            ds_ref_field("assignedds", fk(), field, &Op::Eq, &["1".into()])
+        };
+        for field in [
+            "assignedDS",
+            "assignedDS.",
+            "assignedDS.bogus",
+            "assignedDS.type.x",
+        ] {
+            assert!(none(field).is_none(), "{field}");
+        }
+        assert!(none("ASSIGNEDDS.TYPE.NAME").is_some());
+    }
 }

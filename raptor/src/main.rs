@@ -73,6 +73,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if cfg.retention.keep_releases == Some(0) {
                 return Err("[retention] keep_releases must be at least 1".into());
             }
+            if cfg
+                .ddi
+                .version_attribute
+                .as_deref()
+                .is_some_and(|k| k.trim().is_empty())
+            {
+                return Err("[ddi] version_attribute must not be blank; omit it to turn the cross-check off".into());
+            }
             let (telemetry, metrics) = raptor::telemetry::init(cfg.otel.as_ref())?;
             if let Some(u) = &cfg.ddi.artifact_http_url
                 && !u.starts_with("http://")
@@ -126,7 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         tracing::error!(error = ?e, "rollout evaluation failed");
                     }
                     if let Err(e) =
-                        raptor::domain::target_filter::auto_assign_all(&eval_state).await
+                        raptor::domain::auto_assignment::auto_assign_all(&eval_state).await
                     {
                         tracing::error!(error = ?e, "auto-assignment sweep failed");
                     }
@@ -179,6 +187,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 "release retention sweep"
                             ),
                             Err(e) => tracing::error!(error = ?e, "release retention failed"),
+                        }
+                    }
+                });
+            }
+            // Same reasoning as the two above.
+            if state.cfg.diagnostics.enabled {
+                let diag_state = state.clone();
+                let diag_interval = diag_state.cfg.diagnostics.interval_secs.max(1);
+                tokio::spawn(async move {
+                    let mut interval =
+                        tokio::time::interval(std::time::Duration::from_secs(diag_interval));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        interval.tick().await;
+                        match raptor::domain::diagnostics::run_sweep(&diag_state).await {
+                            Ok(s) if s == Default::default() => {}
+                            Ok(s) => tracing::info!(
+                                crashes = s.crashes,
+                                reboots = s.reboots,
+                                blobs = s.blobs,
+                                "diagnostics retention sweep"
+                            ),
+                            Err(e) => tracing::error!(error = ?e, "diagnostics retention failed"),
                         }
                     }
                 });

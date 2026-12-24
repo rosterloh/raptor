@@ -3,9 +3,9 @@
 
 use winnow::Result as WResult;
 use winnow::ascii::multispace0;
-use winnow::combinator::{alt, delimited, separated};
+use winnow::combinator::{alt, delimited, preceded, repeat, separated};
 use winnow::prelude::*;
-use winnow::token::take_while;
+use winnow::token::{any, none_of, take_while};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -109,11 +109,12 @@ fn bare(i: &mut &str) -> WResult<String> {
     .parse_next(i)
 }
 
+/// A quoted argument: `\x` is `x` (so `\\` is `\`, `\*` is `*`), as hawkBit's
+/// RSQL parser does. A bare argument keeps its backslashes.
 fn quoted(q: char) -> impl FnMut(&mut &str) -> WResult<String> {
     move |i: &mut &str| {
-        delimited(q, take_while(0.., move |c: char| c != q), q)
-            .map(|s: &str| s.to_string())
-            .parse_next(i)
+        let ch = alt((preceded('\\', any), none_of(['\\', q])));
+        delimited(q, repeat(0.., ch), q).parse_next(i)
     }
 }
 
@@ -213,11 +214,53 @@ mod tests {
         );
     }
 
+    // #257: in a quoted argument `\` escapes the next character; unquoted is taken as is.
+    #[test]
+    fn quoted_backslash_escapes_next_char() {
+        assert_eq!(
+            parse(r#"name=="ccu\\*""#).unwrap(),
+            cmp("name", Op::Eq, &[r"ccu\*"])
+        );
+        assert_eq!(
+            parse(r#"name=="ccu\*""#).unwrap(),
+            cmp("name", Op::Eq, &["ccu*"])
+        );
+        assert_eq!(
+            parse(r#"name=="a\"b""#).unwrap(),
+            cmp("name", Op::Eq, &[r#"a"b"#])
+        );
+        assert_eq!(
+            parse(r"name=='it\'s'").unwrap(),
+            cmp("name", Op::Eq, &["it's"])
+        );
+        assert!(parse(r#"name=="ab\""#).is_err());
+    }
+
+    #[test]
+    fn unquoted_backslash_kept() {
+        assert_eq!(
+            parse(r"name==ccu\*").unwrap(),
+            cmp("name", Op::Eq, &[r"ccu\*"])
+        );
+    }
+
     #[test]
     fn dotted_field_names() {
         assert_eq!(
             parse("attribute.hw_revision==2").unwrap(),
             cmp("attribute.hw_revision", Op::Eq, &["2"])
+        );
+    }
+
+    #[test]
+    fn nested_sub_entity_field_names() {
+        assert_eq!(
+            parse("distributionSet.type.key==os").unwrap(),
+            cmp("distributionSet.type.key", Op::Eq, &["os"])
+        );
+        assert_eq!(
+            parse("tag.id=in=(1,2)").unwrap(),
+            cmp("tag.id", Op::In, &["1", "2"])
         );
     }
 

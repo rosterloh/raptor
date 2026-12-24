@@ -1,9 +1,10 @@
 # Target Filters & Auto-Assignment
 
 A **target filter** is a saved FIQL query. On its own it's a convenient, named
-way to select devices. Attach a distribution set to it, and it becomes an
-**auto-assignment rule**: matching targets receive that DS automatically — now,
-and as new matching devices appear.
+way to select devices. An **auto-assignment** is a query plus a distribution
+set: matching targets receive that DS automatically — now, and as new matching
+devices appear. Auto-assignments are their own resource (hawkBit 1.2.0), and
+attaching a DS to a filter creates one linked to it.
 
 ## Creating a filter
 
@@ -35,13 +36,85 @@ curl -u admin:pw -X POST localhost:8088/rest/v1/targetfilters/1/autoAssignDS \
 - `id` — the distribution set to assign. It must be **complete** (`400` otherwise).
 - `type` — `forced` (default) or `soft`.
 
-Attaching immediately assigns the DS to every currently-matching target. Read or
-detach the attachment with:
+Attaching replaces the filter's auto-assignment with one named after the filter,
+using its query, and immediately assigns the DS to every currently-matching
+target (unless [approval](#approval) holds it back). Read or detach the
+attachment with:
 
 ```bash
 curl -u admin:pw           localhost:8088/rest/v1/targetfilters/1/autoAssignDS   # -> the DS, or 204
 curl -u admin:pw -X DELETE localhost:8088/rest/v1/targetfilters/1/autoAssignDS
 ```
+
+hawkBit 1.2.0 deprecates these endpoints in favour of `/rest/v1/autoassignments`;
+raptor keeps them working. Changing a filter carries over to its auto-assignment:
+
+- **Rename**, or an update that leaves the query unchanged — the auto-assignment
+  keeps its id and status, and is renamed with the filter.
+- **Query change** — the auto-assignment is deleted and re-created with the new
+  query and the same set, action type and other fields, in the initial status
+  (so it needs approving again when approval is on).
+- **Delete** — the auto-assignment goes with the filter.
+
+`GET /rest/v1/distributionsets/{id}/autoAssignTargetFilters` lists the filters
+whose auto-assignment uses a set.
+
+## Auto-assignments
+
+```bash
+curl -u admin:pw -X POST localhost:8088/rest/v1/autoassignments \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"beta-ring","targetFilterQuery":"controllerId==beta-*",
+       "distributionSetId":1,"actionType":"soft"}'
+```
+
+| Field | |
+|---|---|
+| `name` | required, unique |
+| `description` | optional |
+| `targetFilterQuery` | FIQL over targets, validated on create (`400`) |
+| `distributionSetId` | a complete, valid set (`400`; unknown `404`) |
+| `actionType` | `forced` (default), `soft` or `downloadonly` |
+| `startAt` | epoch millis; the auto-assignment does nothing before then |
+| `weight` | 0–1000; stored and returned, but raptor has no action weights, so it has no effect |
+| `confirmationRequired` | defaults to `[ddi] confirmation_flow`; with the flow on, `false` creates actions already confirmed |
+
+The response adds `id`, `status`, `approvalDecidedBy`, `approvalRemark` and
+`_links` (`self`, `distributionset`, and the lifecycle call the status allows).
+Only `name` and `description` can be changed with `PUT`; to change the query or
+set, create a new one. `DELETE` answers `204`.
+
+A new auto-assignment is `ready`. It starts — moves to `running` and assigns —
+straight away if `startAt` is unset or past, otherwise on the first sweep after
+`startAt`, or when you `POST .../start`. `POST .../pause` stops it assigning;
+`POST .../resume` picks up again on the next sweep. These answer `204`, or `409`
+from the wrong status.
+
+List with paging, `sort` and `q` on `id`, `name`, `status`, `actionType`,
+`approvalDecidedBy`, `distributionSet.id`, `createdAt` and `lastModifiedAt`, or
+per set with `GET /rest/v1/distributionsets/{id}/autoAssignments`. Invalidating
+or deleting a set deletes its auto-assignments.
+
+### Approval
+
+With `auto_assignment_approval_enabled = true` a new auto-assignment (including
+one created through `autoAssignDS`) is `waiting_for_approval` and assigns
+nothing until an operator decides:
+
+```bash
+curl -u admin:pw -X POST 'localhost:8088/rest/v1/autoassignments/3/approve?remark=ok'
+curl -u admin:pw -X POST  localhost:8088/rest/v1/autoassignments/3/deny
+```
+
+Approving makes it `ready`, so the next sweep starts it; denying makes it
+`approval_denied`, which is final. Both record the caller as
+`approvalDecidedBy` and the optional `remark` as `approvalRemark`.
+
+### Upgrading
+
+On upgrade, every filter with an auto-assign DS becomes a `running`
+auto-assignment named after the filter, with the same query, set and action
+type. Nothing changes for devices.
 
 ## From the web console
 
@@ -60,13 +133,14 @@ Everything above is also available under **Target filters** in the
 
 ## When auto-assignment runs
 
-A matching target receives the DS:
+A `running` auto-assignment (or a `ready` one whose `startAt` has passed)
+assigns its DS to a matching target:
 
-- **On registration** — a device auto-registering via DDI that matches a filter
+- **On registration** — a device auto-registering via DDI that matches
   is assigned in the same poll (its very first poll can already return a
   `deploymentBase`).
 - **On attribute change** — updating a target via `configData` re-evaluates the
-  filters.
+  auto-assignments.
 - **Periodically** — a background sweep (sharing the rollout evaluator's task)
   catches targets created through other paths.
 
@@ -83,8 +157,8 @@ A matching target that *cannot* take the DS — typically because its target typ
 is not compatible with the set's type — is skipped with a warning in the server
 log, on every sweep until it is fixed, and counted in the `raptor.sweep.skipped`
 metric (`kind="auto_assign_target"`) when built with `otel`. It never blocks
-other targets or other filters, and never fails the device's poll or the
-request attaching the DS.
+other targets or other auto-assignments, and never fails the device's poll or
+the request creating the auto-assignment.
 
 > **Note:** FIQL auto-assignment matches on the standard target fields
 > (`controllerId`, `name`, `updateStatus`, …). Matching on device-reported

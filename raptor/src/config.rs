@@ -25,6 +25,9 @@ pub struct Config {
     /// Max artifact upload size in bytes.
     #[serde(default = "default_max_artifact_size")]
     pub max_artifact_size: u64,
+    /// What raptor reads from uploaded artifacts. Nothing by default.
+    #[serde(default)]
+    pub artifacts: ArtifactsConfig,
     /// External base URL used in _links; derived from the Host header when unset.
     #[serde(default)]
     pub url: Option<String>,
@@ -32,7 +35,8 @@ pub struct Config {
     pub ddi: DdiConfig,
     pub mgmt: MgmtConfig,
     /// Tenant name this instance answers to on the DDI `/{tenant}/controller/v1/...`
-    /// path segment. DDI requests naming any other tenant are rejected —
+    /// and Management API `/{tenant}/rest/v1/...` path segments. Requests
+    /// naming any other tenant are rejected —
     /// raptor is single-tenant by design (run one instance per fleet); see
     /// openspec/changes/archive/2026-08-26-multi-tenancy/design.md. Compared
     /// case-insensitively, since Zephyr's `CONFIG_HAWKBIT_TENANT` defaults to
@@ -49,6 +53,11 @@ pub struct Config {
     /// stay directly startable unless an operator asks for the gate.
     #[serde(default)]
     pub rollout_approval_enabled: bool,
+    /// When true, a new auto-assignment lands in `waiting_for_approval` and
+    /// assigns nothing until an operator approves it. hawkBit's
+    /// `auto.assignment.approval.enabled` tenant flag. Off by default.
+    #[serde(default)]
+    pub auto_assignment_approval_enabled: bool,
     /// Per-entity growth caps, mirroring hawkBit's quotas. Every key defaults
     /// to hawkBit's own default, and `0` means unlimited.
     #[serde(default)]
@@ -60,11 +69,70 @@ pub struct Config {
     /// hard-delete the rest. Off by default.
     #[serde(default)]
     pub retention: RetentionConfig,
+    /// Crash and reboot reports from devices. Off by default.
+    #[serde(default)]
+    pub diagnostics: DiagnosticsConfig,
+    /// Codes the server writes on the action statuses it creates itself
+    /// (hawkBit's `action.status.code.*` tenant keys). All unset by default.
+    #[serde(default)]
+    pub action_status_codes: ActionStatusCodesConfig,
     /// OpenTelemetry (OTLP) export. Absent by default; when present with an
     /// endpoint, traces/metrics/logs are shipped to the collector. Requires the
     /// `otel` build feature — without it, this section is parsed but ignored.
     #[serde(default)]
     pub otel: Option<OtelConfig>,
+}
+
+/// `[artifacts]`: optional inspection of uploaded artifact contents.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ArtifactsConfig {
+    /// Parse an MCUboot image's header and TLVs on upload and record its
+    /// version and signing-key hash as module metadata. Off by default.
+    #[serde(default)]
+    pub inspect_mcuboot: bool,
+}
+
+/// `[action_status_codes]`: the code written on each kind of status the
+/// server records itself, and as the action's `lastStatusCode` (except
+/// `download`). Unset means no code, as in hawkBit. Unlike hawkBit, raptor
+/// only records `retrieved` and `download` statuses at all when their code is
+/// set. It has no offline assignment and creates no skipped rollout actions,
+/// so `offline_assigned` and `skipped` are reported but never written.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionStatusCodesConfig {
+    pub assigned: Option<i32>,
+    pub offline_assigned: Option<i32>,
+    pub skipped: Option<i32>,
+    pub retrieved: Option<i32>,
+    pub download: Option<i32>,
+    pub auto_confirmation: Option<i32>,
+    pub wait_for_confirmation: Option<i32>,
+    pub canceling: Option<i32>,
+    pub canceled: Option<i32>,
+}
+
+impl ActionStatusCodesConfig {
+    /// Each setting with its hawkBit tenant key, for `/rest/v1/system/configs`.
+    pub fn hawkbit_keys(&self) -> [(&'static str, Option<i32>); 9] {
+        [
+            ("action.status.code.assigned", self.assigned),
+            ("action.status.code.offline-assigned", self.offline_assigned),
+            ("action.status.code.skipped", self.skipped),
+            ("action.status.code.retrieved", self.retrieved),
+            ("action.status.code.download", self.download),
+            (
+                "action.status.code.auto-confirmation",
+                self.auto_confirmation,
+            ),
+            (
+                "action.status.code.wait-for-confirmation",
+                self.wait_for_confirmation,
+            ),
+            ("action.status.code.canceling", self.canceling),
+            ("action.status.code.canceled", self.canceled),
+        ]
+    }
 }
 
 /// `[storage]`: which backend holds artifact blobs.
@@ -323,6 +391,39 @@ fn default_retention_interval_secs() -> u64 {
     3600
 }
 
+/// `[diagnostics]`: crash and reboot reports posted by devices under
+/// `/{tenant}/diag/v1/...`. A raptor extension with no hawkBit equivalent.
+/// `0` turns off any limit or retention rule, as in `[quota]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiagnosticsConfig {
+    /// Off: the device routes don't exist and the retention sweep doesn't run.
+    pub enabled: bool,
+    /// Crash reports stored per target in any hour; `429` beyond.
+    pub max_crashes_per_hour: u32,
+    /// Largest core or stacktrace accepted, in bytes; `429` beyond.
+    pub max_attachment_size: u64,
+    /// Days a report is kept, from when raptor received it.
+    pub retention_days: u32,
+    /// Bytes of crash data kept across all targets; oldest reports go first.
+    pub max_total_bytes: u64,
+    /// How often the retention sweep runs, in seconds.
+    pub interval_secs: u64,
+}
+
+impl Default for DiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_crashes_per_hour: 10,
+            max_attachment_size: 32 * 1024 * 1024,
+            retention_days: 30,
+            max_total_bytes: 1024 * 1024 * 1024,
+            interval_secs: 3600,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct OtelConfig {
     /// OTLP collector endpoint, e.g. `http://localhost:4317` (gRPC) or
@@ -390,6 +491,11 @@ pub struct DdiConfig {
     /// certificate (hawkBit's "header authentication"). Off by default.
     #[serde(default)]
     pub header_auth: HeaderAuthConfig,
+    /// Device attribute (from `configData`) holding the version the device
+    /// is running, compared against its installed set's `version` to catch an
+    /// A/B fallback after a reported success. Unset: no cross-check.
+    #[serde(default)]
+    pub version_attribute: Option<String>,
 }
 
 /// `[ddi.header_auth]`. Header names and matching follow hawkBit 1.2's
@@ -449,6 +555,7 @@ impl Default for DdiConfig {
             artifact_http_url: None,
             trusted_proxy_header: None,
             header_auth: HeaderAuthConfig::default(),
+            version_attribute: None,
         }
     }
 }
@@ -742,10 +849,38 @@ password_hash = "$argon2id$fake"
             assert_eq!(cfg.mgmt.username, "admin");
             assert_eq!(cfg.tenant, "DEFAULT");
             assert!(!cfg.rollout_approval_enabled);
+            assert!(!cfg.auto_assignment_approval_enabled);
+            assert!(!cfg.diagnostics.enabled);
             assert!(!cfg.cleanup.enabled);
             assert_eq!(cfg.cleanup.action_expiry_days, 30);
             assert_eq!(cfg.retention.keep_releases, None);
             assert!(cfg.otel.is_none());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn action_status_codes_parse_and_reject_typos() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("raptor.toml", MINIMAL)?;
+            let cfg = Config::load(Some(std::path::Path::new("raptor.toml"))).unwrap();
+            assert!(
+                cfg.action_status_codes
+                    .hawkbit_keys()
+                    .iter()
+                    .all(|(_, c)| c.is_none())
+            );
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[action_status_codes]\ncanceled = 900\n"),
+            )?;
+            let cfg = Config::load(Some(std::path::Path::new("raptor.toml"))).unwrap();
+            assert_eq!(cfg.action_status_codes.canceled, Some(900));
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[action_status_codes]\ncancelled = 900\n"),
+            )?;
+            assert!(Config::load(Some(std::path::Path::new("raptor.toml"))).is_err());
             Ok(())
         });
     }
@@ -1026,5 +1161,29 @@ password_hash = "$argon2id$fake"
             let schedule = parse_polling_schedule(configured).unwrap();
             assert_eq!(schedule.default.resolve(), configured);
         }
+    }
+
+    #[test]
+    fn diagnostics_section_keeps_unset_defaults_and_rejects_typos() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[diagnostics]\nenabled = true\nretention_days = 7\n"),
+            )?;
+            let d = Config::load(Some(std::path::Path::new("raptor.toml")))
+                .unwrap()
+                .diagnostics;
+            assert!(d.enabled);
+            assert_eq!(d.retention_days, 7);
+            assert_eq!(d.max_crashes_per_hour, 10);
+            assert_eq!(d.max_total_bytes, 1024 * 1024 * 1024);
+
+            jail.create_file(
+                "raptor.toml",
+                &format!("{MINIMAL}[diagnostics]\nretention_day = 7\n"),
+            )?;
+            assert!(Config::load(Some(std::path::Path::new("raptor.toml"))).is_err());
+            Ok(())
+        });
     }
 }

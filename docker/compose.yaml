@@ -1,0 +1,29 @@
+# raptor on its own: SQLite database and artifacts on a local volume.
+# Add backing services with overlays (or list them in COMPOSE_FILE in .env):
+#   docker compose -f compose.yaml -f compose.postgres.yaml -f compose.rustfs.yaml up -d
+# See docs/src/guides/docker.md.
+
+services:
+  raptor:
+    image: ${RAPTOR_IMAGE:-raptor:local}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    # Admin password hash, DDI auth and any other RAPTOR_* setting.
+    env_file: raptor.env
+    ports:
+      - "${RAPTOR_PORT:-8088}:8088"
+    volumes:
+      - raptor-data:/var/lib/raptor
+      # Optional: uncomment to use a config file alongside the env vars.
+      # - ./raptor.toml:/etc/raptor/raptor.toml:ro
+    healthcheck:
+      # The slim image has no curl; bash's /dev/tcp is enough to hit /health.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8088 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  raptor-data:

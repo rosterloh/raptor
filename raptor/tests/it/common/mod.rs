@@ -5,7 +5,7 @@ use base64::Engine;
 use migration::{Migrator, MigratorTrait};
 use raptor::config::Config;
 use raptor::state::AppState;
-use sea_orm::{ConnectOptions, ConnectionTrait, Database};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 use serde_json::json;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,31 +106,38 @@ pub async fn setup() -> (Router, AppState) {
 
 /// setup() with the config edited first.
 pub async fn setup_with(edit: impl FnOnce(&mut Config)) -> (Router, AppState) {
+    let db = fresh_db().await;
+    Migrator::up(&db, None).await.unwrap();
+    app_on(db, edit)
+}
+
+/// An empty, unmigrated database: `TEST_DATABASE_URL` (in its own schema on
+/// Postgres) or in-memory SQLite.
+pub async fn fresh_db() -> DatabaseConnection {
     let url = std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite::memory:".into());
-    let db = if url.starts_with("postgres") {
-        // Isolate each test in its own schema so the Postgres suite can run in
-        // parallel — there is no shared `public` schema for concurrent tests to
-        // clobber, so no `--test-threads=1` is needed.
-        let schema = format!(
-            "test_{}_{}",
-            std::process::id(),
-            SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed)
-        );
-        let admin = Database::connect(&url).await.unwrap();
-        admin
-            .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap();
-        let mut opt = ConnectOptions::new(url);
-        opt.set_schema_search_path(schema);
-        let db = Database::connect(opt).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
-    } else {
-        let db = Database::connect(&url).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
-    };
+    if !url.starts_with("postgres") {
+        return Database::connect(&url).await.unwrap();
+    }
+    // Isolate each test in its own schema so the Postgres suite can run in
+    // parallel — there is no shared `public` schema for concurrent tests to
+    // clobber, so no `--test-threads=1` is needed.
+    let schema = format!(
+        "test_{}_{}",
+        std::process::id(),
+        SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let admin = Database::connect(&url).await.unwrap();
+    admin
+        .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        .await
+        .unwrap();
+    let mut opt = ConnectOptions::new(url);
+    opt.set_schema_search_path(schema);
+    Database::connect(opt).await.unwrap()
+}
+
+/// The app over an already-migrated `db`, for tests that seed it first.
+pub fn app_on(db: DatabaseConnection, edit: impl FnOnce(&mut Config)) -> (Router, AppState) {
     // Under target/ so `cargo clean` reaps the directories forgotten below.
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let dir_path = dir.path().to_path_buf();
@@ -334,6 +341,73 @@ pub fn multipart_upload(uri: &str, filename: &str, content: &[u8]) -> Request<Bo
         )
         .body(Body::from(body))
         .unwrap()
+}
+
+/// Multipart POST with the given parts, unauthenticated unless `auth` is set.
+pub fn multipart_parts(uri: &str, auth: Option<&str>, parts: &[(&str, &[u8])]) -> Request<Body> {
+    let mut body = Vec::new();
+    for (name, content) in parts {
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}\"\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    let mut b = Request::post(uri).header(
+        header::CONTENT_TYPE,
+        format!("multipart/form-data; boundary={BOUNDARY}"),
+    );
+    if let Some(a) = auth {
+        b = b.header(header::AUTHORIZATION, a);
+    }
+    b.body(Body::from(body)).unwrap()
+}
+
+/// setup() with `[diagnostics]` on, its other settings edited by `edit`.
+pub async fn setup_diagnostics(
+    edit: impl FnOnce(&mut raptor::config::DiagnosticsConfig),
+) -> (Router, AppState) {
+    setup_with(|c| {
+        c.diagnostics.enabled = true;
+        edit(&mut c.diagnostics);
+    })
+    .await
+}
+
+/// Posts a crash of `program` with a gzipped core and an optional log, as the
+/// device `cid`; returns its id.
+pub async fn post_crash(
+    app: &Router,
+    cid: &str,
+    program: &str,
+    core: &[u8],
+    log: Option<&[u8]>,
+) -> i64 {
+    let manifest = json!({"boot_id": "b1", "time": 5, "program": program}).to_string();
+    let mut parts = vec![("manifest", manifest.as_bytes()), ("coredump", core)];
+    parts.extend(log.map(|l| ("log", l)));
+    let uri = format!("/DEFAULT/diag/v1/{cid}/crashes");
+    let resp = app
+        .clone()
+        .oneshot(multipart_parts(&uri, None, &parts))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    body_json(resp).await["id"].as_i64().unwrap()
+}
+
+/// Bytes the server accepts as a gzipped core, distinct per `seed`.
+pub fn fake_core(seed: &str) -> Vec<u8> {
+    [b"\x1f\x8b\x08", seed.as_bytes()].concat()
+}
+
+/// Whether the artifact store holds a blob with this content.
+pub async fn blob_exists(st: &AppState, content: &[u8]) -> bool {
+    use sha2::Digest;
+    let sha = hex::encode(sha2::Sha256::digest(content));
+    st.store.exists(&sha).await.unwrap()
 }
 
 /// Unauthenticated GET, for DDI routes under the default anonymous config.

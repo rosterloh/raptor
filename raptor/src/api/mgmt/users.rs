@@ -2,6 +2,7 @@
 //! `GET /rest/v1/userinfo`. User administration is admin-only; the role gate
 //! in `auth::mgmt` enforces that before these handlers run.
 
+use super::TenantPrefix;
 use super::mappers::user_rest;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::{Principal, Role, Source};
@@ -60,6 +61,7 @@ fn is_self(who: &Principal, u: &user::Model) -> bool {
 
 pub async fn list(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<UserRest>>, AppError> {
     let mut sel = user::Entity::find();
@@ -70,20 +72,22 @@ pub async fn list(
     sel = apply_sort(sel, &p.sort, &fiql)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
     Ok(Json(Paged::new(
-        rows.iter().map(user_rest).collect(),
+        rows.iter().map(|u| user_rest(u, &prefix)).collect(),
         total,
     )))
 }
 
 pub async fn one(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Path(id): Path<i64>,
 ) -> Result<Json<UserRest>, AppError> {
-    Ok(Json(user_rest(&find(&st, id).await?)))
+    Ok(Json(user_rest(&find(&st, id).await?, &prefix)))
 }
 
 pub async fn create(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Json(c): Json<UserCreate>,
 ) -> Result<(StatusCode, Json<UserRest>), AppError> {
     let username = c.username.trim();
@@ -115,11 +119,12 @@ pub async fn create(
     }
     .insert(&st.db)
     .await?;
-    Ok((StatusCode::CREATED, Json(user_rest(&u))))
+    Ok((StatusCode::CREATED, Json(user_rest(&u, &prefix))))
 }
 
 pub async fn update(
     State(st): State<AppState>,
+    TenantPrefix(prefix): TenantPrefix,
     Extension(who): Extension<Principal>,
     Path(id): Path<i64>,
     Json(u): Json<UserUpdate>,
@@ -154,7 +159,7 @@ pub async fn update(
     if revoke {
         st.sessions.remove_user(&username);
     }
-    Ok(Json(user_rest(&row)))
+    Ok(Json(user_rest(&row, &prefix)))
 }
 
 pub async fn remove(

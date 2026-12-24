@@ -49,4 +49,5 @@ Three parts, each its own PR, in this order. Part 3 depends on part 2.
 
 - [x] 4.1 `mise run check`, plus the Postgres suite for the migration in part 2
 - [ ] 4.2 Stock-client check: SWUpdate / rauc-hawkbit-updater / Zephyr token flows unchanged with each part enabled and disabled
-- [ ] 4.3 `openspec validate auth-users-oidc-mtls --strict`; archive the change after part 3 merges
+  - Not done: archived untested on 2026-11-30 (#229 "Not tested").
+- [x] 4.3 `openspec validate auth-users-oidc-mtls --strict`; archive the change after part 3 merges

@@ -62,8 +62,24 @@ pub struct TargetRest {
     /// in hawkBit is per tag, not per target.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub tags: Vec<TagRef>,
+    /// Set when the device's `[ddi] version_attribute` disagrees with the
+    /// installed set's version, e.g. after an A/B fallback. raptor extension,
+    /// filled like [`Self::installed_ds`] and omitted when there is no mismatch.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version_mismatch: Option<VersionMismatch>,
     #[serde(rename = "_links", default)]
     pub links: Value,
+}
+
+/// The running version a device reports against the one raptor recorded as
+/// installed (see [`TargetRest::version_mismatch`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionMismatch {
+    /// The value of the device's version attribute.
+    pub reported: String,
+    /// The `version` of the target's installed distribution set.
+    pub expected: String,
 }
 
 /// Body of `POST /rest/v1/targets` (hawkBit `MgmtTargetRequestBody`).

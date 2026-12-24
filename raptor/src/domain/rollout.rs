@@ -17,7 +17,7 @@ use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn parse_percent(expr: &str) -> Result<i64, AppError> {
     expr.parse::<i64>()
@@ -44,8 +44,16 @@ pub async fn create_rollout(
             "distribution set is incomplete".into(),
         ));
     }
-    if req.amount_groups < 1 {
-        return Err(AppError::BadRequest("amountGroups must be >= 1".into()));
+    if req.amount_groups < 0 {
+        return Err(AppError::BadRequest("amountGroups must be >= 0".into()));
+    }
+    // hawkBit's "pure dynamic" rollout: no static groups, only dynamic ones
+    // from the template, so it can be staged before any device matches.
+    let pure_dynamic = req.amount_groups == 0;
+    if pure_dynamic && req.dynamic_group_template.is_none() {
+        return Err(AppError::BadRequest(
+            "When amount of groups is 0, the rollouts shall be dynamic and a dynamic group template must be provided".into(),
+        ));
     }
     // Mirrors hawkBit's "Dynamic group template is only allowed for dynamic
     // rollouts": a template on a static rollout would otherwise be accepted
@@ -66,6 +74,13 @@ pub async fn create_rollout(
             "dynamicGroupTemplate.targetCount must be >= 1".into(),
         ));
     }
+    // There is no last static group to size the dynamic ones from. hawkBit
+    // fails with a 500 here; a 400 is the deliberate difference.
+    if pure_dynamic && template_count.is_none() {
+        return Err(AppError::BadRequest(
+            "dynamicGroupTemplate.targetCount is required when amountGroups is 0".into(),
+        ));
+    }
     // A dynamic rollout carries a trailing group from the start, so it is one
     // group larger than it asked for.
     let groups_created = req.amount_groups + i64::from(req.dynamic);
@@ -78,12 +93,16 @@ pub async fn create_rollout(
     )?;
 
     let cond = crate::api::mgmt::targets::condition(&req.target_filter_query)?;
-    let targets = target::Entity::find()
-        .filter(cond)
-        .order_by_asc(target::Column::Id)
-        .all(&st.db)
-        .await?;
-    if targets.is_empty() {
+    let targets = if pure_dynamic {
+        Vec::new()
+    } else {
+        target::Entity::find()
+            .filter(cond)
+            .order_by_asc(target::Column::Id)
+            .all(&st.db)
+            .await?
+    };
+    if targets.is_empty() && !pure_dynamic {
         return Err(AppError::BadRequest(
             "target filter matches no targets".into(),
         ));
@@ -99,7 +118,10 @@ pub async fn create_rollout(
     // Checked once on the largest group rather than per chunk: `chunks` makes
     // every group `per_group` except a possibly smaller last one. Computed here,
     // with the rest of the validation, so nothing is written before it passes.
-    let per_group = targets.len().div_ceil(req.amount_groups as usize).max(1);
+    let per_group = targets
+        .len()
+        .div_ceil(req.amount_groups.max(1) as usize)
+        .max(1);
     crate::domain::quota::assert_quota(
         0,
         per_group as u64,
@@ -144,7 +166,7 @@ pub async fn create_rollout(
     .insert(&txn)
     .await?;
 
-    let mut last_index = 0;
+    let mut next_index = 0;
     for (idx, chunk) in targets.chunks(per_group).enumerate() {
         let g = rollout_group::ActiveModel {
             rollout_id: Set(r.id),
@@ -169,7 +191,7 @@ pub async fn create_rollout(
             .insert(&txn)
             .await?;
         }
-        last_index = idx as i64;
+        next_index = idx as i64 + 1;
     }
 
     // The trailing group is created up front rather than when the static
@@ -181,7 +203,7 @@ pub async fn create_rollout(
             .as_ref()
             .and_then(|t| t.name_suffix.clone())
             .unwrap_or_default();
-        dynamic_group(&txn, &r, last_index + 1, &suffix).await?;
+        dynamic_group(&txn, &r, next_index, &suffix).await?;
     }
 
     txn.commit().await?;
@@ -279,6 +301,7 @@ async fn schedule_target(
         r.forced_time,
         None,
         None,
+        true,
     )
     .await?;
     if let Some(action_id) = res.action_id {
@@ -453,6 +476,7 @@ pub async fn stop_rollout(st: &AppState, r: rollout::Model) -> Result<rollout::M
             st,
             &a,
             "canceling",
+            st.cfg.action_status_codes.canceling,
             &["rollout stopped".into()],
         )
         .await?;
@@ -525,6 +549,7 @@ pub async fn delete_rollout(st: &AppState, r: rollout::Model) -> Result<(), AppE
                 st,
                 &a,
                 "canceled",
+                st.cfg.action_status_codes.canceled,
                 &["rollout deleted".into()],
             )
             .await?;
@@ -617,10 +642,15 @@ async fn evaluate_rollout(st: &AppState, r: &rollout::Model) -> Result<(), AppEr
     } else {
         actions.len().max(1) as i64
     };
-    // A downloadonly action's terminal success is `downloaded`.
+    let unconfirmed = unconfirmed_targets(st, &actions).await?;
+    // A downloadonly action's terminal success is `downloaded`. A finished
+    // action whose device reports another version counts as neither success
+    // nor error: the device may not have rebooted yet, or may have fallen
+    // back to its old slot, so the group waits.
     let success = actions
         .iter()
         .filter(|a| matches!(a.status.as_str(), "finished" | "downloaded"))
+        .filter(|a| !(a.status == "finished" && unconfirmed.contains(&a.target_id)))
         .count() as i64;
     let error = actions
         .iter()
@@ -688,6 +718,38 @@ async fn evaluate_rollout(st: &AppState, r: &rollout::Model) -> Result<(), AppEr
         publish_rollout(st, r.id);
     }
     Ok(())
+}
+
+/// Targets of `actions`' finished installs whose reported running version
+/// disagrees with the set the action installed (`[ddi] version_attribute`).
+async fn unconfirmed_targets(
+    st: &AppState,
+    actions: &[action::Model],
+) -> Result<HashSet<i64>, AppError> {
+    if st.cfg.ddi.version_attribute.is_none() {
+        return Ok(HashSet::new());
+    }
+    let finished: HashMap<i64, i64> = actions
+        .iter()
+        .filter(|a| a.status == "finished")
+        .map(|a| (a.target_id, a.ds_id))
+        .collect();
+    if finished.is_empty() {
+        return Ok(HashSet::new());
+    }
+    // Only targets still carrying this rollout's set: a later install's
+    // mismatch is not this group's business.
+    let targets: Vec<target::Model> = target::Entity::find()
+        .filter(target::Column::Id.is_in(finished.keys().copied()))
+        .all(&st.db)
+        .await?
+        .into_iter()
+        .filter(|t| t.installed_ds_id == finished.get(&t.id).copied())
+        .collect();
+    Ok(crate::domain::version_check::mismatches(st, &targets)
+        .await?
+        .into_keys()
+        .collect())
 }
 
 /// Whether `group` is the last group of its rollout by order.

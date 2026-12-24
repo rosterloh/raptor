@@ -4,8 +4,8 @@
 //! them from SeaORM entity models.
 
 use crate::auth::principal::Role;
-use crate::entity::{distribution_set, software_module, target, user};
-pub use raptor_api_types::{DsRest, PollStatus, SmRest, TargetRest, UserRest};
+use crate::entity::{auto_assignment, distribution_set, software_module, target, user};
+pub use raptor_api_types::{AutoAssignmentRest, DsRest, PollStatus, SmRest, TargetRest, UserRest};
 use serde_json::json;
 use std::time::Duration;
 
@@ -63,6 +63,7 @@ pub fn target_rest(
         installed_ds: None,
         assigned_ds: None,
         tags: Vec::new(),
+        version_mismatch: None,
         links: json!({"self": {"href": format!("{base}/rest/v1/targets/{}", t.controller_id)}}),
     }
 }
@@ -90,7 +91,7 @@ pub fn ds_rest(
     }
 }
 
-pub fn user_rest(u: &user::Model) -> UserRest {
+pub fn user_rest(u: &user::Model, prefix: &str) -> UserRest {
     UserRest {
         id: u.id,
         username: u.username.clone(),
@@ -99,6 +100,113 @@ pub fn user_rest(u: &user::Model) -> UserRest {
         enabled: u.enabled,
         created_at: u.created_at,
         last_modified_at: u.updated_at,
-        links: json!({"self": {"href": format!("/rest/v1/users/{}", u.id)}}),
+        links: json!({"self": {"href": format!("{prefix}/rest/v1/users/{}", u.id)}}),
+    }
+}
+
+/// `ds` names the `distributionset` link (`name:version`, as hawkBit); it is
+/// only `None` if the set vanished under a concurrent delete.
+pub fn auto_assignment_rest(
+    a: &auto_assignment::Model,
+    ds: Option<&distribution_set::Model>,
+    base: &str,
+) -> AutoAssignmentRest {
+    use crate::domain::auto_assignment::{PAUSED, READY, RUNNING, WAITING_FOR_APPROVAL};
+    let me = format!("{base}/rest/v1/autoassignments/{}", a.id);
+    let mut links = json!({"self": {"href": me}});
+    let ops: &[&str] = match a.status.as_str() {
+        WAITING_FOR_APPROVAL => &["approve", "deny"],
+        READY => &["start"],
+        RUNNING => &["pause"],
+        PAUSED => &["resume"],
+        _ => &[],
+    };
+    for op in ops {
+        links[*op] = json!({"href": format!("{me}/{op}")});
+    }
+    let mut ds_link = json!({"href": format!("{base}/rest/v1/distributionsets/{}", a.ds_id)});
+    if let Some(ds) = ds {
+        ds_link["name"] = json!(format!("{}:{}", ds.name, ds.version));
+    }
+    links["distributionset"] = ds_link;
+    AutoAssignmentRest {
+        id: a.id,
+        name: a.name.clone(),
+        description: a.description.clone(),
+        target_filter_query: a.query.clone(),
+        distribution_set_id: a.ds_id,
+        status: a.status.clone(),
+        start_at: a.start_at,
+        action_type: a.action_type.clone(),
+        weight: a.weight,
+        confirmation_required: a.confirmation_required,
+        approval_decided_by: a.approval_decided_by.clone(),
+        approval_remark: a.approval_remark.clone(),
+        created_at: a.created_at,
+        last_modified_at: a.updated_at,
+        links,
+    }
+}
+
+/// Out-of-range stored levels can't come from the API; they clamp rather than panic.
+pub fn action_status_code_rest(
+    c: &crate::entity::action_status_code::Model,
+    base: &str,
+) -> raptor_api_types::ActionStatusCodeRest {
+    use raptor_api_types::ActionStatusCodeSeverity as S;
+    raptor_api_types::ActionStatusCodeRest {
+        id: c.id,
+        code: c.code,
+        name: c.name.clone(),
+        description: c.description.clone(),
+        severity: S::ALL[c.severity.clamp(0, S::ALL.len() as i32 - 1) as usize],
+        created_at: c.created_at,
+        last_modified_at: c.updated_at,
+        links: json!({"self": {"href": format!("{base}/rest/v1/action-status-codes/{}", c.id)}}),
+    }
+}
+
+pub fn crash_report_rest(
+    r: &crate::entity::crash_report::Model,
+    cid: &str,
+    base: &str,
+) -> raptor_api_types::CrashReportRest {
+    let me = format!("{base}/rest/v1/targets/{cid}/crashes/{}", r.id);
+    let mut links = json!({"attachment": {"href": format!("{me}/attachment")}});
+    if r.log_sha256.is_some() {
+        links["log"] = json!({"href": format!("{me}/log")});
+    }
+    if let Some(ds) = r.ds_id {
+        links["distributionset"] = json!({"href": format!("{base}/rest/v1/distributionsets/{ds}")});
+    }
+    raptor_api_types::CrashReportRest {
+        id: r.id,
+        program: r.program.clone(),
+        signal: r.signal,
+        boot_id: r.boot_id.clone(),
+        uptime_ms: r.uptime_ms,
+        time: r.occurred_at,
+        software_version: r.software_version.clone(),
+        distribution_set_id: r.ds_id,
+        build_ids: serde_json::from_str(&r.build_ids).unwrap_or_default(),
+        attachment_type: r.attachment_type.clone(),
+        attachment_size: r.attachment_size,
+        attachment_sha256: r.attachment_sha256.clone(),
+        log_size: r.log_sha256.as_ref().map(|_| r.log_size),
+        log_sha256: r.log_sha256.clone(),
+        created_at: r.created_at,
+        links,
+    }
+}
+
+pub fn reboot_report_rest(
+    r: &crate::entity::reboot_report::Model,
+) -> raptor_api_types::RebootReportRest {
+    raptor_api_types::RebootReportRest {
+        id: r.id,
+        reason: r.reason.clone(),
+        boot_id: r.boot_id.clone(),
+        time: r.occurred_at,
+        created_at: r.created_at,
     }
 }

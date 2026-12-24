@@ -15,7 +15,7 @@ use crate::util::now_ms;
 use raptor_api_types::{ActionEvent, TargetEvent};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter,
+    PaginatorTrait, QueryFilter, QueryOrder,
 };
 
 pub struct AssignResult {
@@ -81,16 +81,100 @@ pub fn effective_force_type(a: &action::Model, now: i64) -> &'static str {
     }
 }
 
-/// Inserts a status entry and publishes an `Action` change notice; callers
-/// must have written the action row's new state already.
+/// Inserts a server-written status entry and publishes an `Action` change
+/// notice; callers must have written the action row's new state already.
+/// `code` is the `[action_status_codes]` setting for this kind of status, if
+/// any; see [`set_last_status_code`].
 pub async fn add_action_status(
     st: &AppState,
     a: &action::Model,
     status: &str,
+    code: Option<i32>,
     messages: &[String],
 ) -> Result<(), AppError> {
-    insert_action_status(st, a, status, None, messages).await?;
+    insert_action_status(st, a, status, code, messages).await?;
+    set_last_status_code(st, a, code).await?;
     publish_action(st, a).await;
+    Ok(())
+}
+
+/// A configured server-written code also becomes the action's
+/// `lastStatusCode`; none leaves it alone (hawkBit's
+/// `ServerActionStatusCode.apply`). Writes only that column, so a stale `a`
+/// can't undo the caller's other changes.
+async fn set_last_status_code(
+    st: &AppState,
+    a: &action::Model,
+    code: Option<i32>,
+) -> Result<(), AppError> {
+    if code.is_none() || a.last_status_code == code {
+        return Ok(());
+    }
+    let mut am: action::ActiveModel = a.clone().into();
+    am.last_status_code = Set(code);
+    am.update(&st.db).await?;
+    Ok(())
+}
+
+/// With `[action_status_codes] retrieved` set, records that the device fetched
+/// `deploymentBase` or `cancelAction`. Unset, nothing is written: raptor never
+/// recorded these before the setting existed. A device polling the same
+/// action again adds nothing while the newest entry is already `retrieved`,
+/// as in hawkBit. Only the first `retrieved` of an update action moves
+/// `lastStatusCode`, so a later re-fetch keeps the code the device last
+/// reported; a cancellation never moves it.
+pub async fn record_retrieved(st: &AppState, a: &action::Model) -> Result<(), AppError> {
+    let Some(code) = st.cfg.action_status_codes.retrieved else {
+        return Ok(());
+    };
+    let newest = action_status::Entity::find()
+        .filter(action_status::Column::ActionId.eq(a.id))
+        .order_by_desc(action_status::Column::Id)
+        .one(&st.db)
+        .await?;
+    if newest.is_some_and(|s| s.status == "retrieved") {
+        return Ok(());
+    }
+    let canceling = a.status == "canceling";
+    let first = action_status::Entity::find()
+        .filter(action_status::Column::ActionId.eq(a.id))
+        .filter(action_status::Column::Status.eq("retrieved"))
+        .count(&st.db)
+        .await?
+        == 0;
+    let msg = if canceling {
+        "target retrieved cancel action"
+    } else {
+        "target retrieved update action"
+    };
+    insert_action_status(st, a, "retrieved", Some(code), &[msg.into()]).await?;
+    if first && !canceling {
+        set_last_status_code(st, a, Some(code)).await?;
+    }
+    publish_action(st, a).await;
+    Ok(())
+}
+
+/// With `[action_status_codes] download` set, records a full artifact
+/// download by the device the action belongs to. The code goes on the status
+/// only, never `lastStatusCode` (hawkBit's `applyToStatusOnly`). Callers skip
+/// Range requests, which write nothing.
+pub async fn record_download(st: &AppState, action_id: i64, uri: &str) -> Result<(), AppError> {
+    let Some(code) = st.cfg.action_status_codes.download else {
+        return Ok(());
+    };
+    let Some(a) = action::Entity::find_by_id(action_id).one(&st.db).await? else {
+        return Ok(());
+    };
+    insert_action_status(
+        st,
+        &a,
+        "download",
+        Some(code),
+        &[format!("target downloads {uri}")],
+    )
+    .await?;
+    publish_action(st, &a).await;
     Ok(())
 }
 
@@ -199,6 +283,7 @@ pub const EXTERNAL_REF_MAX_LEN: usize = 512;
 /// `action_type` is validated here rather than at each call site, so no caller
 /// (mgmt assignment, rollout, filter auto-assign) can write an unknown type.
 #[tracing::instrument(skip_all, fields(target_id = target.id, ds_id, action_type))]
+#[allow(clippy::too_many_arguments)]
 pub async fn assign_ds(
     st: &AppState,
     target: &target::Model,
@@ -207,6 +292,7 @@ pub async fn assign_ds(
     forced_time: Option<i64>,
     maintenance: Option<&raptor_api_types::MaintenanceWindowRequest>,
     external_ref: Option<&str>,
+    confirmation_required: bool,
 ) -> Result<AssignResult, AppError> {
     let action_type = parse_action_type(action_type)?;
     if external_ref.is_some_and(|r| r.chars().count() > EXTERNAL_REF_MAX_LEN) {
@@ -263,6 +349,7 @@ pub async fn assign_ds(
             st,
             &current,
             "canceled",
+            st.cfg.action_status_codes.canceled,
             &["superseded by new assignment".into()],
         )
         .await?;
@@ -273,11 +360,15 @@ pub async fn assign_ds(
         );
     }
     // With the confirmation flow enabled, an assignment waits for confirmation
-    // before becoming an active deployment — unless the target has auto-confirm on.
-    let initial = if st.cfg.ddi.confirmation_flow && !target.auto_confirm {
-        "wait_for_confirmation"
+    // before becoming an active deployment — unless the target has auto-confirm
+    // on or the assignment opted out (an auto-assignment's `confirmationRequired`).
+    let codes = &st.cfg.action_status_codes;
+    let (initial, initial_code) = if !st.cfg.ddi.confirmation_flow || !confirmation_required {
+        ("running", codes.assigned)
+    } else if target.auto_confirm {
+        ("running", codes.auto_confirmation)
     } else {
-        "running"
+        ("wait_for_confirmation", codes.wait_for_confirmation)
     };
     let now = now_ms();
     let a = action::ActiveModel {
@@ -291,13 +382,14 @@ pub async fn assign_ds(
         maintenance_duration: Set(maintenance.map(|w| w.duration.clone())),
         maintenance_timezone: Set(maintenance.map(|w| w.timezone.clone())),
         external_ref: Set(external_ref.map(str::to_string)),
+        last_status_code: Set(initial_code),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
     }
     .insert(&st.db)
     .await?;
-    add_action_status(st, &a, initial, &[]).await?;
+    add_action_status(st, &a, initial, initial_code, &[]).await?;
     st.metrics.action_created();
     tracing::info!(
         controller_id = %target.controller_id,
@@ -413,6 +505,7 @@ pub async fn apply_feedback(
         ("closed", _) => {
             set_action(st, a, "finished", false).await?;
             set_target_status(st, t, Some(a.ds_id), "in_sync").await?;
+            crate::domain::version_check::request_after_success(st, t).await?;
             st.metrics.action_finished();
             tracing::info!(controller_id = %t.controller_id, action_id = a.id, "update finished");
         }
@@ -487,6 +580,7 @@ pub async fn apply_cancel_feedback(
 pub async fn confirm_action(
     st: &AppState,
     a: &action::Model,
+    code: Option<i32>,
     details: &[String],
 ) -> Result<(), AppError> {
     if a.status != "wait_for_confirmation" {
@@ -494,7 +588,8 @@ pub async fn confirm_action(
             "action is not waiting for confirmation".into(),
         ));
     }
-    insert_action_status(st, a, "confirmed", None, details).await?;
+    insert_action_status(st, a, "confirmed", code, details).await?;
+    set_last_status_code(st, a, code).await?;
     set_action(st, a, "running", true).await?;
     tracing::info!(action_id = a.id, "action confirmed");
     publish_action(st, a).await;
@@ -511,7 +606,7 @@ pub async fn deny_action(
 ) -> Result<(), AppError> {
     match a.status.as_str() {
         "wait_for_confirmation" => {
-            add_action_status(st, a, "denied", details).await?;
+            add_action_status(st, a, "denied", None, details).await?;
             tracing::info!(
                 action_id = a.id,
                 details = details.join("; "),
@@ -548,7 +643,13 @@ pub async fn confirm_waiting_actions(st: &AppState, target_id: i64) -> Result<()
         .all(&st.db)
         .await?;
     for a in &waiting {
-        confirm_action(st, a, &["auto-confirmed".into()]).await?;
+        confirm_action(
+            st,
+            a,
+            st.cfg.action_status_codes.auto_confirmation,
+            &["auto-confirmed".into()],
+        )
+        .await?;
     }
     Ok(())
 }

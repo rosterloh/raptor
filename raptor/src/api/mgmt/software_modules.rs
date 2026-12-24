@@ -2,16 +2,17 @@
 //! type sub-resources live in the sibling `artifacts`, `metadata`, and `types`
 //! modules respectively.
 
+use super::MgmtBase;
 use super::mappers::{SmRest, sm_rest};
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::entity::{ds_module, software_module, software_module_type};
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms};
+use crate::util::now_ms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{SmCreate, SmUpdate};
 use sea_orm::{
@@ -52,10 +53,9 @@ pub async fn type_keys(db: &sea_orm::DatabaseConnection) -> Result<HashMap<i64, 
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Json(body): Json<Vec<SmCreate>>,
 ) -> Result<(StatusCode, Json<Vec<SmRest>>), AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut out = Vec::with_capacity(body.len());
     for c in body {
         let ty = software_module_type::Entity::find()
@@ -97,10 +97,9 @@ pub async fn create(
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<SmRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let mut sel = software_module::Entity::find();
     if let Some(q) = &p.q {
         let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
@@ -124,7 +123,7 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
 ) -> Result<Json<SmRest>, AppError> {
     let m = software_module::Entity::find_by_id(id)
@@ -135,13 +134,13 @@ pub async fn get_one(
     Ok(Json(sm_rest(
         &m,
         keys.get(&m.type_id).map(String::as_str).unwrap_or("?"),
-        &base_url(&st.cfg, &headers),
+        &base,
     )))
 }
 
 pub async fn update(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(id): Path<i64>,
     Json(u): Json<SmUpdate>,
 ) -> Result<Json<SmRest>, AppError> {
@@ -162,7 +161,7 @@ pub async fn update(
     Ok(Json(sm_rest(
         &m,
         keys.get(&m.type_id).map(String::as_str).unwrap_or("?"),
-        &base_url(&st.cfg, &headers),
+        &base,
     )))
 }
 

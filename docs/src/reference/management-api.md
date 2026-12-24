@@ -6,6 +6,11 @@ and `q=<FIQL>`, and return the hawkBit paged envelope `{content, total, size}`.
 
 Base URL examples assume `localhost:8088`.
 
+As in hawkBit 1.2.1, every endpoint is also served under `/{tenant}/rest/v1`,
+where `{tenant}` is the [`tenant`](configuration.md) config key, matched
+case-insensitively; any other tenant segment gets `404`. A response to such a
+request keeps the prefix in its `_links`, in the configured spelling.
+
 Handlers live under `raptor/src/api/mgmt/`, one module per resource family,
 each exposing a `routes()` that `mod.rs` merges — e.g. target endpoints in
 `targets.rs`, distribution-set/software-module/target *type* endpoints in
@@ -48,9 +53,13 @@ username, is `409`. Deleting, disabling or demoting your own account is `400`.
 | `GET` | `/rest/v1/targets` | list (paging/sort/FIQL) |
 | `GET` | `/rest/v1/targets/{cid}` | get one |
 | `PUT` | `/rest/v1/targets/{cid}` | update name/description/token/`requestAttributes`/`group` |
-| `DELETE` | `/rest/v1/targets/{cid}` | delete, with its actions, attributes, metadata, tag links and rollout membership |
+| `DELETE` | `/rest/v1/targets/{cid}` | delete, with its actions, attributes, metadata, tag links, rollout membership and crash and reboot reports |
 | `GET` | `/rest/v1/targets/{cid}/attributes` | device-reported attributes |
 | `POST` / `DELETE` | `/rest/v1/targets/{cid}/targettype` | assign / unassign the target type |
+| `GET` | `/rest/v1/targets/{cid}/crashes` | crash reports ([raptor extension](#crash-and-reboot-reports-raptor-extension)) |
+| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/attachment` | download the core or stacktrace; admin only |
+| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/log` | download the log tail; admin only |
+| `GET` | `/rest/v1/targets/{cid}/reboots` | reboot reports |
 | `POST` / `GET` | `/rest/v1/targets/{cid}/metadata` | create (JSON array) / list metadata |
 
 | `GET` / `PUT` / `DELETE` | `/rest/v1/targets/{cid}/metadata/{key}` | get / update / delete one entry |
@@ -102,13 +111,82 @@ because `assigned_ds_id` and `installed_ds_id` are columns on the target row.
 The set `type` is the type *key* (`os`, `app`, `os_app`), not its id: it is what
 says whether a given device class can install that set at all.
 
+### Version mismatch
+
+With [`[ddi] version_attribute`](configuration.md#ddi--device-facing-api) set,
+the same two endpoints add `versionMismatch` when the version the device
+reports in that attribute is not its installed set's `version`:
+
+```jsonc
+{
+  "controllerId": "dev-a91f3c",
+  "updateStatus": "in_sync",
+  "installedDs": { "id": 7, "name": "gw-linux", "version": "2026.07", "type": "os_app" },
+  "versionMismatch": { "reported": "2026.05", "expected": "2026.07" }
+}
+```
+
+Also a raptor extension, and omitted when the versions match, when the device
+does not report the attribute, or when the check is off. `updateStatus` keeps
+hawkBit's values. See
+[Checking the running version](../guides/reporting-success.md#checking-the-running-version).
+
+### Crash and reboot reports (raptor extension)
+
+What a device sent with [`[diagnostics]`](configuration.md#diagnostics--crash-and-reboot-reports)
+on. The lists work with it off too, so earlier reports stay readable.
+
+```jsonc
+// GET /rest/v1/targets/device-42/crashes
+{
+  "content": [{
+    "id": 17,
+    "program": "/usr/bin/app",
+    "signal": 11,
+    "bootId": "5f0c2b1e-...",
+    "uptimeMs": 81234,
+    "time": 1700000000000,              // the device's clock
+    "softwareVersion": "1.4.0",         // as the device states it
+    "distributionSetId": 7,             // installed when the report arrived
+    "buildIds": ["9f3a..."],
+    "attachmentType": "coredump",       // or "stacktrace"
+    "attachmentSize": 482133,
+    "attachmentSha256": "...",
+    "logSize": 5120,
+    "logSha256": "...",
+    "createdAt": 1700000003000,         // when raptor received it
+    "_links": {
+      "attachment": { "href": ".../crashes/17/attachment" },
+      "log": { "href": ".../crashes/17/log" },
+      "distributionset": { "href": ".../distributionsets/7" }
+    }
+  }],
+  "total": 1, "size": 1
+}
+```
+
+Fields the device left out (`signal`, `uptimeMs`, `softwareVersion`, the log)
+are omitted, and so is `distributionSetId` when nothing was installed or the set
+has since been deleted. A reboot has `id`, `reason`, `bootId`, `time` and
+`createdAt`.
+
+Both lists are newest first unless `sort` says otherwise. `q` and `sort` take
+`id`, `bootId`, `time` and `createdAt`; crashes add `program`, `signal`,
+`softwareVersion`, `distributionSetId` and `attachmentType`, and reboots add
+`reason`.
+
+A core is `application/gzip` named `crash-{id}.core.gz`, a stacktrace
+`application/json`. Both downloads need the `admin` role, since a core can
+contain the device's security token; `read_only` users get `403`. A crash sent
+without a log answers `404` on `log`.
+
 ## Software modules & artifacts
 
 | Method | Path | Description |
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/softwaremodules` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/softwaremodules/{id}` | get / update / delete (`409` if the module belongs to a distribution set) |
-| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character) / list |
+| `POST` / `GET` | `/rest/v1/softwaremodules/{id}/artifacts` | upload (multipart; `400` if the filename contains `"`, `\`, `/` or a control character; with `[artifacts] inspect_mcuboot`, a signed MCUboot image also sets the module's `mcuboot.keyhash` and `mcuboot.version` [metadata](../guides/modules-artifacts.md#mcuboot-images-signing-key-and-version)) / list |
 | `GET` / `DELETE` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}` | get / delete |
 | `GET` | `/rest/v1/softwaremodules/{id}/artifacts/{aid}/download` | download |
 | `POST` / `GET` | `/rest/v1/softwaremodules/{id}/metadata` | create (JSON array) / list metadata |
@@ -120,7 +198,9 @@ says whether a given device class can install that set at all.
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/distributionsets` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsets/{id}` | get / update / delete |
-| `POST` | `/rest/v1/distributionsets/{id}/invalidate` | invalidate (stops rollouts / auto-assign, cancels actions) |
+| `POST` | `/rest/v1/distributionsets/{id}/invalidate` | invalidate (stops rollouts, deletes its auto-assignments, cancels actions) |
+| `GET` | `/rest/v1/distributionsets/{id}/autoAssignments` | its auto-assignments (paging/sort/FIQL) |
+| `GET` | `/rest/v1/distributionsets/{id}/autoAssignTargetFilters` | target filters whose auto-assignment uses it (deprecated in hawkBit 1.2) |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/assignedSM` | add / list modules |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/metadata` | create (JSON array) / list metadata |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsets/{id}/metadata/{key}` | get / update / delete one entry |
@@ -145,8 +225,10 @@ As in hawkBit, an action also carries `lastStatusCode`, the `status.code` of
 the device's last feedback report (cleared by a report without one), and
 `externalRef`, whatever the assignment request passed. Each entry of an
 action's status history carries the `code` it was reported with. All three are
-omitted when unset. Action FIQL accepts `lastStatusCode==` and `externalRef==`
-alongside `id`, `active`, `detailStatus`, `createdAt` and `lastModifiedAt`.
+omitted when unset. Action FIQL accepts `lastStatusCode==`, `externalRef==` and
+the deployed set's `distributionSet.id`/`.name`/`.version`/`.type` alongside
+`id`, `active`, `detailStatus`, `createdAt` and `lastModifiedAt` (see
+[Filtering with FIQL](../guides/fiql.md#referenced-distribution-sets)).
 
 ### Scoping statistics to a filter
 
@@ -166,6 +248,35 @@ The catalogue and action counters (`totalDistributionSets`,
 fleet-wide whether or not `q` is set: scoping "how many distribution sets exist"
 to a set of targets has no meaning, and reporting them as `0` would read as
 missing data. An unparseable or unknown-field query returns `400`.
+
+## Action status codes
+
+A per-tenant catalogue naming the numeric `status.code`s devices report, as in
+hawkBit 1.2.1. Codes and statuses are linked by value only: feedback with a code
+that has no entry is still accepted, and deleting an entry leaves the history
+alone.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/rest/v1/action-status-codes` | list (paging; FIQL and `sort` on `code`, `name`, `severity`; default `code:ASC`) |
+| `POST` | `/rest/v1/action-status-codes` | create one: `code`, `name`, optional `description`, `severity` (default `INFO`) → `201` |
+| `GET` / `PUT` / `DELETE` | `/rest/v1/action-status-codes/{id}` | get / update (`name`, `description`, `severity`; `code` is fixed) / delete → `204` |
+| `GET` | `/rest/v1/action-status-codes/undocumented` | reported codes with no entry, `[{"code": 100}]`, ascending, paged |
+
+`severity` is one of `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`. Sorting and
+comparisons follow that order, so `q=severity=ge=WARN` finds warnings and
+errors. A `code` already catalogued is `409`; a blank name, or a name over 128 or
+description over 512 characters, is `400`.
+
+```json
+{"id": 1, "code": 1234, "name": "DOWNLOAD_HASH_MISMATCH",
+ "description": "Hash mismatch during download", "severity": "ERROR",
+ "createdAt": 1682408568812, "lastModifiedAt": 1682408568812,
+ "_links": {"self": {"href": "https://raptor.example/rest/v1/action-status-codes/1"}}}
+```
+
+The codes raptor writes on its own statuses are set under
+[`[action_status_codes]`](configuration.md#action_status_codes--server-written-status-codes).
 
 ## Types
 
@@ -243,7 +354,10 @@ keeps absorbing newly-matching targets; on a group, whether it is that trailing
 group. Creation takes `dynamic` plus an optional `dynamicGroupTemplate`
 (`{nameSuffix, targetCount}`), which is rejected unless `dynamic` is true — see
 [Dynamic rollouts](../guides/rollouts.md#dynamic-rollouts). A dynamic rollout
-does not finish on its own; it runs until stopped.
+does not finish on its own; it runs until stopped. `amountGroups: 0` creates a
+[pure dynamic rollout](../guides/rollouts.md#pure-dynamic-rollouts), with no
+static groups and `totalTargets: 0`, even against a filter matching nothing; it
+requires `dynamic` and a template with `targetCount`, and is `400` otherwise.
 
 ## Live events (raptor extension)
 
@@ -291,7 +405,26 @@ rollout's `rollout` events plus `action` events whose `rolloutId` matches. Each 
 |---|---|---|
 | `POST` / `GET` | `/rest/v1/targetfilters` | create / list |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/targetfilters/{id}` | get / update / delete |
-| `GET` / `POST` / `DELETE` | `/rest/v1/targetfilters/{id}/autoAssignDS` | read / attach / detach auto-assign DS |
+| `GET` / `POST` / `DELETE` | `/rest/v1/targetfilters/{id}/autoAssignDS` | read / attach / detach auto-assign DS (deprecated in hawkBit 1.2; backed by the filter's auto-assignment) |
+
+## Auto-assignments
+
+hawkBit 1.2.0's `MgmtAutoAssignmentResource`. Statuses: `waiting_for_approval`,
+`approval_denied`, `ready`, `paused`, `running`. FIQL/sort fields: `id`,
+`name`, `status`, `actionType`, `approvalDecidedBy`, `distributionSet.id`,
+`createdAt`, `lastModifiedAt`.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` / `GET` | `/rest/v1/autoassignments` | create (`201`) / list |
+| `GET` / `PUT` / `DELETE` | `/rest/v1/autoassignments/{id}` | get / update `name` and `description` only / delete (`204`) |
+| `POST` | `/rest/v1/autoassignments/{id}/approve` | `waiting_for_approval` → `ready`; optional `?remark=`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/deny` | `waiting_for_approval` → `approval_denied`; optional `?remark=`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/start` | `ready` → `running`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/pause` | `running` → `paused`; `204` |
+| `POST` | `/rest/v1/autoassignments/{id}/resume` | `paused` → `running`; `204` |
+
+A lifecycle call from the wrong status is `409`, as in hawkBit.
 
 ## Common status codes
 
@@ -305,5 +438,6 @@ rollout's `rollout` events plus `action` events whose `rolloutId` matches. Each 
 | `404` | unknown entity |
 | `409` | duplicate key (e.g. module name+version+type) |
 | `410` | feedback for a non-active action |
+| `429` | a configured cap would be exceeded |
 
 See [Error Codes](./errors.md) for the response body shape.

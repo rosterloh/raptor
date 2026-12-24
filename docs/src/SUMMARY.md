@@ -24,12 +24,15 @@
 - [Target Filters & Auto-Assignment](./guides/target-filters.md)
 - [Tags](./guides/tags.md)
 - [Confirmation Flow](./guides/confirmation-flow.md)
+- [Reporting Success After Boot](./guides/reporting-success.md)
+- [Crash & Reboot Reports](./guides/diagnostics.md)
 - [Filtering with FIQL](./guides/fiql.md)
 - [Authentication](./guides/authentication.md)
 - [CLI & TUI (raptorctl)](./guides/cli.md)
 - [Using raptor with Zephyr](./guides/zephyr.md)
 - [Using raptor with SWUpdate](./guides/swupdate.md)
 - [Running as a systemd Service](./guides/systemd.md)
+- [Running with Docker Compose](./guides/docker.md)
 - [Web Console](./guides/web-console.md)
 
 # Concepts

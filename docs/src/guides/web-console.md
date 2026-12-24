@@ -81,7 +81,8 @@ The console surfaces the core read/observe workflow and common actions:
   entity from its detail page, and filter the target and distribution lists by
   tag,
 - distribution sets and detail,
-- software modules and detail,
+- software modules and detail; both detail pages show the signing-key hash of
+  an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version),
 - rollouts and rollout detail,
 - the actions feed,
 - users (admins only).
@@ -122,6 +123,9 @@ answers writes to these keys with `403`. See
 ### Targets
 
 The list shows each target's group alongside its tags, state and installed set.
+A `≠ reports <version>` badge beside the state marks a device that reports
+another version than its installed set (see
+[Checking the running version](reporting-success.md#checking-the-running-version)).
 Clicking a group filters the list to it — the only way to discover which groups
 are in use, as there is no endpoint that enumerates them. The group box beside
 the search box takes a pattern as well as an exact path, so `plant-a/*` selects

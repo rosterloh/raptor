@@ -41,7 +41,8 @@ curl -u admin:pw -X POST localhost:8088/rest/v1/rollouts \
       }'
 ```
 
-- `amountGroups` splits matching targets into that many groups.
+- `amountGroups` splits matching targets into that many groups. `0` is only
+  accepted for a [pure dynamic rollout](#pure-dynamic-rollouts).
 - `successCondition.expression` / `errorCondition.expression` are percentages
   (0–100). If `errorCondition` is omitted, the error threshold never trips.
 - `type` is the [action type](./actions.md) every action the rollout creates
@@ -176,6 +177,13 @@ their targets by deployment outcome:
 A rollout's counts are the sum of its groups'. The web console renders both as
 progress bars — see the [Web Console guide](web-console.md).
 
+With [`[ddi] version_attribute`](../reference/configuration.md#ddi--device-facing-api)
+set, a finished target whose reported version differs from the rollout's set
+counts toward neither the success nor the error threshold, so its group
+waits until the device reports the new version. It still shows as `finished`
+in these counts. See
+[Checking the running version](reporting-success.md#checking-the-running-version).
+
 ## Evaluator cadence
 
 The background evaluator runs every `rollout_eval_interval_secs` seconds
@@ -218,7 +226,7 @@ the rollout.
 
 | Field | Meaning | Default |
 |---|---|---|
-| `targetCount` | how many targets one dynamic group takes before the next is opened | the size of the last static group |
+| `targetCount` | how many targets one dynamic group takes before the next is opened | the size of the last static group; required when `amountGroups` is `0` |
 | `nameSuffix` | appended to the generated `group-<n>` name | none |
 
 ### What to expect
@@ -251,3 +259,39 @@ comes: while the static groups ahead of it are still running, newcomers join the
 dynamic group and count towards its `totalTargets`, but no action is issued
 until the group itself starts. That is the same deal a target in `group-3` gets
 while `group-1` is running.
+
+### Pure dynamic rollouts
+
+With `amountGroups: 0` there are no static groups at all: the rollout is just
+the dynamic group, `group-1<nameSuffix>`, and the groups it rolls over into. It
+can be created before any device matches the filter, so a rollout can be staged
+for a fleet that does not exist yet:
+
+```bash
+curl -u admin:pw -X POST localhost:8088/rest/v1/rollouts \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "name": "fleet-rolling",
+        "distributionSetId": 1,
+        "targetFilterQuery": "controllerId==device-*",
+        "amountGroups": 0,
+        "successCondition": {"condition":"THRESHOLD","expression":"90"},
+        "dynamic": true,
+        "dynamicGroupTemplate": {"nameSuffix": "-dynamic", "targetCount": 20}
+      }'
+```
+
+- It reports `totalTargets: 0` at creation, even if devices already match;
+  those are absorbed with any newcomers once it starts, and the total grows as
+  they join.
+- `start` runs the empty dynamic group straight away. Each evaluator sweep then
+  absorbs matching devices and deploys to them; no further operator action is
+  needed.
+- `dynamic: true` and a `dynamicGroupTemplate` with `targetCount` are required:
+  without a template the request is `400` with hawkBit's message ("When amount
+  of groups is 0, the rollouts shall be dynamic and a dynamic group template
+  must be provided"), and without `targetCount` it is `400` too, as there is no
+  static group to take the size from. (hawkBit answers that last case with a
+  `500`.)
+- With `amountGroups` of 1 or more, a filter that matches nothing is still
+  rejected.

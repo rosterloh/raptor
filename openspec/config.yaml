@@ -13,7 +13,7 @@ rules:
   proposal:
     - Name the GitHub issue the change tracks
   tasks:
-    - Include docs (docs/src), CHANGELOG.md and integration-test tasks
+    - Include docs (docs/src), a changelog.d/ fragment and integration-test tasks
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.

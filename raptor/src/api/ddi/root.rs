@@ -111,7 +111,7 @@ pub async fn get_or_register(
             // A freshly registered target may match a saved filter with an
             // attached auto-assign DS; assign it now rather than waiting for the
             // periodic sweep so this very poll can return a deploymentBase link.
-            crate::domain::target_filter::auto_assign_for_target(st, &created).await?;
+            crate::domain::auto_assignment::auto_assign_for_target(st, &created).await?;
             target::Entity::find_by_id(created.id)
                 .one(&st.db)
                 .await?

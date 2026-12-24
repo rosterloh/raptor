@@ -155,6 +155,10 @@ with `detailStatus: downloaded` and the target's installed DS is left unchanged.
 For all other types `downloaded` is recorded as progress only. Posting feedback
 to a non-active action returns `410 Gone`.
 
+raptor takes `closed`/`success` at its word: the target becomes `in_sync`
+whether or not the new image has booted. Send it only after a good boot into
+the new image; see [Reporting Success After Boot](../guides/reporting-success.md).
+
 Confirmation feedback uses a different body:
 
 ```json
@@ -226,3 +230,60 @@ The middle row is why `download-http` can carry an `https://` href: on a TLS-onl
 deployment there is no plain-HTTP port to point at, and emitting one anyway would
 break every client that follows the link. Set `artifact_http_url` when you want
 device downloads to bypass TLS.
+
+## Diagnostics (raptor extension)
+
+Crash and reboot reports, under `/{tenant}/diag/v1/{controllerId}` rather than
+hawkBit's `controller/v1`. Authenticated like every DDI request. These routes
+exist only with [`[diagnostics] enabled = true`](configuration.md#diagnostics--crash-and-reboot-reports),
+and are handled in `raptor/src/api/diag.rs`. See
+[Crash & Reboot Reports](../guides/diagnostics.md) for upload scripts.
+
+| Method | Path (under `/{tenant}/diag/v1/{cid}`) | Body |
+|---|---|---|
+| `POST` | `/crashes` | `multipart/form-data`, see below |
+| `POST` | `/reboots` | JSON `{"reason", "boot_id", "time"}` |
+
+Both answer `201` with `{"id": 17}`.
+
+| Code | When |
+|---|---|
+| `400` | malformed report; nothing is stored |
+| `401` | bad or missing credentials |
+| `404` | diagnostics is off, or the target does not exist (a report never registers one) |
+| `429` | the target's hourly crash limit is reached, or a part is too large; nothing is stored. Drop the report or retry an hour later |
+
+### Crash parts
+
+| Part | Required | Content |
+|---|---|---|
+| `manifest` | yes | JSON, at most 64 KiB |
+| `coredump` | one of these two | a gzipped ELF core |
+| `stacktrace` | | a JSON object; its first byte must be `{` |
+| `log` | no | the last log lines, any format, at most 1 MiB |
+
+Parts may come in any order. `coredump` and `stacktrace` are limited by
+`max_attachment_size`. raptor checks how they start but not the rest.
+
+| Manifest key | Type | Required | Description |
+|---|---|---|---|
+| `boot_id` | string | yes | identifies the boot, at most 64 characters |
+| `time` | integer | yes | when it crashed, epoch milliseconds |
+| `program` | string | yes | what crashed, usually the path; at most 256 characters |
+| `uptime_ms` | integer | no | system uptime at the crash |
+| `signal` | integer | no | signal number |
+| `software_version` | string | no | what the device says it runs, at most 128 characters |
+| `build_ids` | string list | no | GNU build-ids of the program and its libraries, in hex; at most 512 |
+
+Other manifest keys are ignored.
+
+### Reboot reasons
+
+`unknown`, `power_on`, `user_shutdown`, `user_reset`, `software_reset`,
+`button_reset`, `pin_reset`, `firmware_update`, `firmware_update_failed`,
+`low_power`, `brown_out`, `deep_sleep`, `debugger`, `self_test`,
+`hardware_watchdog`, `software_watchdog`, `kernel_panic`, `assertion`,
+`cpu_fault`, `memory_fault`, `clock_fault`, `security_fault`,
+`over_temperature`.
+
+Reboots are not rate limited or de-duplicated: a retried report is stored again.

@@ -15,7 +15,8 @@ pub type VirtualField = dyn Fn(&str, &Op, &[String]) -> Option<Result<SimpleExpr
 /// Compiles one comparison against a column. Integer columns bind `i64`
 /// (non-numbers are `400`), boolean columns `true`/`false`. Strings compare
 /// case-insensitively, as hawkBit does, via `LOWER()` on both sides so SQLite
-/// and Postgres agree; `*` becomes a `LIKE` wildcard with `%`/`_` escaped.
+/// and Postgres agree; `*` becomes a `LIKE` wildcard with `%`/`_` escaped, and
+/// `\*` is a literal `*` (a value with no other `*` compares with `=`).
 pub fn cmp_expr<C: ColumnTrait>(
     col: C,
     op: &Op,
@@ -62,13 +63,14 @@ pub fn cmp_expr<C: ColumnTrait>(
         }
         _ => {
             let lower = || SimpleExpr::from(Func::lower(col.into_expr()));
-            let v = first.to_lowercase();
+            let parts = wildcard_parts(&first.to_lowercase());
+            let like = parts.len() > 1;
             let all = || values.iter().map(|v| v.to_lowercase());
             Ok(match op {
-                Op::Eq if v.contains('*') => lower().like(like_pattern(&v)),
-                Op::Ne if v.contains('*') => lower().not_like(like_pattern(&v)),
-                Op::Eq => ExprTrait::eq(lower(), v),
-                Op::Ne => ExprTrait::ne(lower(), v),
+                Op::Eq if like => lower().like(like_pattern(&parts)),
+                Op::Ne if like => lower().not_like(like_pattern(&parts)),
+                Op::Eq => ExprTrait::eq(lower(), parts.concat()),
+                Op::Ne => ExprTrait::ne(lower(), parts.concat()),
                 Op::Lt => col.lt(first),
                 Op::Le => col.lte(first),
                 Op::Gt => col.gt(first),
@@ -80,14 +82,36 @@ pub fn cmp_expr<C: ColumnTrait>(
     }
 }
 
-/// `*` → `%`, with the value's own `LIKE` metacharacters escaped.
-fn like_pattern(v: &str) -> LikeExpr {
-    let escaped = v
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-        .replace('*', "%");
-    LikeExpr::new(escaped).escape('\\')
+/// Splits `v` on its wildcards, hawkBit 1.2.2's `(?<!\\)\*`: a `*` not directly
+/// after `\`. In each part `\*` is a literal `*`; any other `\` is literal, so
+/// `\\*` is a literal `\*`. One part means no wildcard.
+fn wildcard_parts(v: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut prev = None;
+    for c in v.chars() {
+        if c == '*' && prev != Some('\\') {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+        prev = Some(c);
+    }
+    parts.push(cur);
+    parts.into_iter().map(|p| p.replace(r"\*", "*")).collect()
+}
+
+/// Joins literal `parts` with `%`, each with its `LIKE` metacharacters escaped.
+fn like_pattern(parts: &[String]) -> LikeExpr {
+    let escaped: Vec<String> = parts
+        .iter()
+        .map(|p| {
+            p.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        })
+        .collect();
+    LikeExpr::new(escaped.join("%")).escape('\\')
 }
 
 pub fn to_condition<C: ColumnTrait>(
@@ -168,6 +192,37 @@ mod tests {
         let e = crate::fiql::parse("name==Fo_o%*").unwrap();
         let s = sql(to_condition(&e, &map).unwrap());
         assert!(s.contains(r"LIKE 'fo\_o\%%' ESCAPE '\'"), "{s}");
+    }
+
+    // #257: `\*` is a literal `*`; a value with no other `*` is equality.
+    #[test]
+    fn escaped_star_is_equality() {
+        let e = crate::fiql::parse(r"name==CCU\*").unwrap();
+        let s = sql(to_condition(&e, &map).unwrap());
+        assert!(s.contains(r#"LOWER("target"."name") = 'ccu*'"#), "{s}");
+
+        let e = crate::fiql::parse(r"name!=ccu\*").unwrap();
+        let s = sql(to_condition(&e, &map).unwrap());
+        assert!(s.contains(r#"LOWER("target"."name") <> 'ccu*'"#), "{s}");
+    }
+
+    #[test]
+    fn escaped_star_then_wildcard_is_like() {
+        let e = crate::fiql::parse(r"name==ccu\**").unwrap();
+        let s = sql(to_condition(&e, &map).unwrap());
+        assert!(s.contains(r"LIKE 'ccu*%' ESCAPE '\'"), "{s}");
+    }
+
+    // A backslash is special only before `*`, so `\\*` is a literal `\*`.
+    #[test]
+    fn backslash_not_before_star_is_literal() {
+        let e = crate::fiql::parse(r"name==a\b*").unwrap();
+        let s = sql(to_condition(&e, &map).unwrap());
+        assert!(s.contains(r"LIKE 'a\\b%' ESCAPE '\'"), "{s}");
+
+        let e = crate::fiql::parse(r"name==a\\*").unwrap();
+        let s = sql(to_condition(&e, &map).unwrap());
+        assert!(s.contains(r#"LOWER("target"."name") = 'a\*'"#), "{s}");
     }
 
     #[test]

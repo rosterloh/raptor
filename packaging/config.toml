@@ -113,6 +113,11 @@ password_hash = "REPLACE_WITH_ARGON2_HASH"
 # max_rollout_groups_per_rollout = 500
 # max_targets_per_rollout_group = 20000
 
+# Record an MCUboot image's version and signing-key hash as module metadata
+# (mcuboot.version, mcuboot.keyhash) on upload. Off by default.
+# [artifacts]
+# inspect_mcuboot = true
+
 # Automatic deletion of closed actions and their status history. Off by default.
 # [cleanup]
 # enabled = true
@@ -124,6 +129,16 @@ password_hash = "REPLACE_WITH_ARGON2_HASH"
 # name and hard-delete older ones with their artifacts. Unset keeps everything.
 # [retention]
 # keep_releases = 5
+# interval_secs = 3600
+
+# Crash and reboot reports from devices. Off by default. 0 turns a limit or
+# retention rule off; max_total_bytes is shared by all targets.
+# [diagnostics]
+# enabled = true
+# max_crashes_per_hour = 10
+# max_attachment_size = 33554432         # 32 MiB
+# retention_days = 30
+# max_total_bytes = 1073741824          # 1 GiB
 # interval_secs = 3600
 
 # OpenTelemetry (OTLP) export of traces, metrics and logs. Requires a build with

@@ -24,7 +24,7 @@ pub use dashboard::Dashboard;
 pub use distributions::Distributions;
 pub use ds_detail::DsDetail;
 pub use login::Login;
-pub use module_detail::ModuleDetail;
+pub use module_detail::{ModuleDetail, SigningKey};
 pub use modules::Modules;
 pub use not_found::NotFound;
 pub use rollout_detail::RolloutDetail;

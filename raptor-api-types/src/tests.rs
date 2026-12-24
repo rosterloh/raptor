@@ -490,6 +490,7 @@ fn target_type_field_omitted_when_none() {
         installed_ds: None,
         assigned_ds: None,
         tags: vec![],
+        version_mismatch: None,
         links: serde_json::Value::Null,
     };
     let v = serde_json::to_value(&t).unwrap();
@@ -500,6 +501,7 @@ fn target_type_field_omitted_when_none() {
     assert!(v.get("installedDs").is_none());
     assert!(v.get("assignedDs").is_none());
     assert!(v.get("tags").is_none());
+    assert!(v.get("versionMismatch").is_none());
 }
 
 /// The enriched shape the target list and single-target read return.
@@ -514,6 +516,20 @@ fn target_rest_carries_set_and_tag_refs() {
         "installedDs": {"id": 4, "name": "gw-linux-2026.05", "version": "3.2.1", "type": "os_app"},
         "assignedDs": {"id": 7, "name": "gw-linux-2026.07", "version": "3.4.0", "type": "os_app"},
         "tags": [{"id": 2, "name": "linux-gw", "colour": "#4f9cf9"}],
+        "_links": {}
+    }));
+}
+
+#[test]
+fn target_rest_carries_version_mismatch() {
+    round_trip::<TargetRest>(json!({
+        "controllerId": "d1", "name": "gw-01", "description": null,
+        "updateStatus": "in_sync",
+        "createdAt": 1, "lastModifiedAt": 2,
+        "address": null, "ipAddress": null, "lastControllerRequestAt": 3,
+        "pollStatus": null, "requestAttributes": true,
+        "installedDs": {"id": 7, "name": "gw-linux-2026.07", "version": "3.4.0", "type": "os_app"},
+        "versionMismatch": {"reported": "3.2.1", "expected": "3.4.0"},
         "_links": {}
     }));
 }
@@ -652,5 +668,101 @@ fn user_shapes() {
     round_trip::<UserInfo>(json!({
         "tenant": "DEFAULT", "username": "alice",
         "permissions": ["READ_TARGET"], "role": "read_only"
+    }));
+}
+
+/// hawkBit's `MgmtAutoAssignmentResponseBody` example, minus the audit fields
+/// raptor does not track. Here the decider is `approvalDecidedBy`, unlike
+/// rollouts' `approveDecidedBy`.
+#[test]
+fn auto_assignment_shape() {
+    round_trip::<AutoAssignmentRest>(json!({
+        "id": 3, "name": "filterName", "description": "all pending targets",
+        "targetFilterQuery": "name==*", "distributionSetId": 6,
+        "status": "approval_denied", "startAt": 1682408570791_i64,
+        "actionType": "forced", "weight": 400, "confirmationRequired": true,
+        "approvalDecidedBy": "admin", "approvalRemark": "not this week",
+        "createdAt": 1, "lastModifiedAt": 2,
+        "_links": {"self": {"href": "http://x/rest/v1/autoassignments/3"}}
+    }));
+}
+
+#[test]
+fn auto_assignment_optional_fields_absent() {
+    round_trip::<AutoAssignmentRest>(json!({
+        "id": 3, "name": "a", "targetFilterQuery": "name==*",
+        "distributionSetId": 6, "status": "ready", "actionType": "soft",
+        "confirmationRequired": false, "createdAt": 1, "lastModifiedAt": 2,
+        "_links": {}
+    }));
+}
+
+#[test]
+fn auto_assignment_request_shapes() {
+    round_trip::<AutoAssignmentCreate>(json!({
+        "name": "a", "description": "d", "targetFilterQuery": "name==*",
+        "distributionSetId": 6, "startAt": 5, "actionType": "downloadonly",
+        "weight": 400, "confirmationRequired": false
+    }));
+    round_trip::<AutoAssignmentCreate>(json!({
+        "name": "a", "targetFilterQuery": "name==*", "distributionSetId": 6
+    }));
+    round_trip::<AutoAssignmentUpdate>(json!({"name": "b", "description": "d"}));
+    round_trip::<AutoAssignmentUpdate>(json!({}));
+}
+
+#[test]
+fn action_status_code_shapes() {
+    round_trip::<ActionStatusCodeRest>(json!({
+        "id": 1, "code": 1234, "name": "DOWNLOAD_HASH_MISMATCH",
+        "description": "Hash mismatch during download", "severity": "ERROR",
+        "createdAt": 1, "lastModifiedAt": 2,
+        "_links": {"self": {"href": "http://x/rest/v1/action-status-codes/1"}}
+    }));
+    // hawkBit omits a null description.
+    round_trip::<ActionStatusCodeRest>(json!({
+        "id": 1, "code": 7, "name": "N", "severity": "TRACE",
+        "createdAt": 1, "lastModifiedAt": 1, "_links": {}
+    }));
+    round_trip::<ActionStatusCodeCreate>(json!({
+        "code": 1234, "name": "DOWNLOAD_HASH_MISMATCH",
+        "description": "Hash mismatch during download", "severity": "ERROR"
+    }));
+    round_trip::<ActionStatusCodeCreate>(json!({"code": 1, "name": "N"}));
+    round_trip::<ActionStatusCodeUpdate>(json!({"severity": "WARN"}));
+    round_trip::<UndocumentedActionStatusCode>(json!({"code": 100}));
+    let levels: Vec<_> = ActionStatusCodeSeverity::ALL
+        .iter()
+        .map(|s| serde_json::to_value(s).unwrap())
+        .collect();
+    assert_eq!(
+        levels,
+        json!(["TRACE", "DEBUG", "INFO", "WARN", "ERROR"])
+            .as_array()
+            .unwrap()
+            .clone()
+    );
+    assert!(serde_json::from_value::<ActionStatusCodeSeverity>(json!("FATAL")).is_err());
+}
+
+#[test]
+fn diagnostics_shapes() {
+    round_trip::<DiagnosticReportCreated>(json!({"id": 4}));
+    round_trip::<CrashReportRest>(json!({
+        "id": 4, "program": "/usr/bin/app", "signal": 11, "bootId": "b1",
+        "uptimeMs": 1234, "time": 5, "softwareVersion": "1.4.0",
+        "distributionSetId": 7, "buildIds": ["abcd"],
+        "attachmentType": "coredump", "attachmentSize": 10,
+        "attachmentSha256": "00", "logSize": 3, "logSha256": "11", "createdAt": 6,
+        "_links": {"attachment": {"href": "http://x/rest/v1/targets/d/crashes/4/attachment"}}
+    }));
+    // What the device or the target doesn't have is left out.
+    round_trip::<CrashReportRest>(json!({
+        "id": 4, "program": "app", "bootId": "b1", "time": 5, "buildIds": [],
+        "attachmentType": "stacktrace", "attachmentSize": 10,
+        "attachmentSha256": "00", "createdAt": 6, "_links": {}
+    }));
+    round_trip::<RebootReportRest>(json!({
+        "id": 1, "reason": "hardware_watchdog", "bootId": "b1", "time": 5, "createdAt": 6
     }));
 }

@@ -477,3 +477,152 @@ async fn an_invalidated_distribution_set_stops_the_absorbing() {
     );
     assert_eq!(action_count(&app).await, 1);
 }
+
+/// Pure dynamic rollouts (#147): `amountGroups: 0` with a template.
+async fn post_rollout(
+    app: &axum::Router,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(common::req("POST", "/rest/v1/rollouts", Some(body)))
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, common::body_json(resp).await)
+}
+
+fn pure_body(ds: i64) -> serde_json::Value {
+    dynamic_body(
+        ds,
+        0,
+        Some(json!({"nameSuffix": "-dynamic", "targetCount": 20})),
+    )
+}
+
+/// The point of the feature: staged before any matching device exists.
+#[tokio::test]
+async fn a_pure_dynamic_rollout_is_staged_against_no_targets() {
+    let (app, _) = common::setup().await;
+    let ds = fixture(&app, 0).await;
+    let (status, r) = post_rollout(&app, pure_body(ds)).await;
+    assert_eq!(status, StatusCode::CREATED, "{r}");
+    assert_eq!(r["totalTargets"], 0);
+    assert_eq!(r["dynamic"], true);
+    assert_eq!(r["status"], "ready");
+
+    let g = groups(&app, r["id"].as_i64().unwrap()).await;
+    assert_eq!(g["total"], 1, "only the dynamic group");
+    assert_eq!(g["content"][0]["dynamic"], true);
+    assert_eq!(g["content"][0]["name"], "group-1-dynamic");
+    assert_eq!(g["content"][0]["totalTargets"], 0);
+}
+
+#[tokio::test]
+async fn a_pure_dynamic_rollout_deploys_to_devices_registered_after_start() {
+    let (app, st) = common::setup().await;
+    let ds = fixture(&app, 0).await;
+    let (_, r) = post_rollout(&app, pure_body(ds)).await;
+    let id = r["id"].as_i64().unwrap();
+    start(&app, id).await;
+
+    let g = groups(&app, id).await;
+    assert_eq!(g["content"][0]["status"], "running", "empty, but running");
+    evaluate_rollouts(&st).await.unwrap();
+    assert_eq!(action_count(&app).await, 0);
+    assert_eq!(rollout(&app, id).await["status"], "running");
+
+    register(&app, "dev-late").await;
+    register(&app, "other-1").await;
+    evaluate_rollouts(&st).await.unwrap();
+
+    assert_eq!(action_count(&app).await, 1, "only the matching device");
+    let g = groups(&app, id).await;
+    assert_eq!(g["total"], 1);
+    assert_eq!(g["content"][0]["totalTargets"], 1);
+    let r = rollout(&app, id).await;
+    assert_eq!(r["totalTargets"], 1);
+    assert_eq!(r["status"], "running");
+}
+
+/// As in hawkBit, devices already matching at creation are not counted then,
+/// but are absorbed like any newcomer once the rollout runs.
+#[tokio::test]
+async fn a_pure_dynamic_rollout_absorbs_devices_matching_at_creation() {
+    let (app, st) = common::setup().await;
+    let ds = fixture(&app, 2).await;
+    let (_, r) = post_rollout(&app, pure_body(ds)).await;
+    assert_eq!(r["totalTargets"], 0);
+    let id = r["id"].as_i64().unwrap();
+    start(&app, id).await;
+    assert_eq!(action_count(&app).await, 0);
+
+    evaluate_rollouts(&st).await.unwrap();
+    assert_eq!(action_count(&app).await, 2);
+    assert_eq!(rollout(&app, id).await["totalTargets"], 2);
+}
+
+#[tokio::test]
+async fn zero_groups_without_a_template_is_rejected() {
+    let (app, _) = common::setup().await;
+    let ds = fixture(&app, 2).await;
+    let (status, e) = post_rollout(&app, dynamic_body(ds, 0, None)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        e["message"],
+        "When amount of groups is 0, the rollouts shall be dynamic and a dynamic group template must be provided"
+    );
+}
+
+#[tokio::test]
+async fn zero_groups_without_a_target_count_is_rejected() {
+    let (app, _) = common::setup().await;
+    let ds = fixture(&app, 0).await;
+    let (status, e) = post_rollout(
+        &app,
+        dynamic_body(ds, 0, Some(json!({"nameSuffix": "-dynamic"}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        e["message"].as_str().unwrap().contains("targetCount"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn zero_groups_without_dynamic_is_rejected() {
+    let (app, _) = common::setup().await;
+    let ds = fixture(&app, 0).await;
+    let mut body = pure_body(ds);
+    body["dynamic"] = json!(false);
+    let (status, e) = post_rollout(&app, body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("only allowed when dynamic"),
+        "{e}"
+    );
+}
+
+/// Only the pure-dynamic path skips the empty-match rejection.
+#[tokio::test]
+async fn one_or_more_groups_still_reject_a_filter_matching_nothing() {
+    let (app, _) = common::setup().await;
+    let ds = fixture(&app, 0).await;
+    for dynamic in [true, false] {
+        let mut body = dynamic_body(ds, 1, None);
+        body["dynamic"] = json!(dynamic);
+        let (status, e) = post_rollout(&app, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "dynamic={dynamic}");
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .contains("matches no targets"),
+            "{e}"
+        );
+    }
+}

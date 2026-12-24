@@ -2,15 +2,15 @@
 //! (`/rest/v1/softwaremodules/{id}/artifacts`). The upload/list route carries
 //! its own body-size limit layer, sized from `Config::max_artifact_size`.
 
+use super::MgmtBase;
 use crate::entity::artifact;
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::base_url;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use sea_orm::{
@@ -74,7 +74,7 @@ async fn find_owned(
 
 pub async fn upload(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(module_id): Path<i64>,
     mut mp: Multipart,
 ) -> Result<(StatusCode, Json<raptor_api_types::ArtifactRest>), AppError> {
@@ -140,9 +140,10 @@ pub async fn upload(
         .insert(&st.db)
         .await?;
         st.metrics.bytes_uploaded(a.size.max(0) as u64);
+        crate::domain::mcuboot::record_upload(&st, module_id, &a.sha256, a.size).await;
         return Ok((
             StatusCode::CREATED,
-            Json(artifact_rest(&a, module_id, &base_url(&st.cfg, &headers))),
+            Json(artifact_rest(&a, module_id, &base)),
         ));
     }
     Err(AppError::BadRequest(
@@ -152,10 +153,9 @@ pub async fn upload(
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path(module_id): Path<i64>,
 ) -> Result<Json<Vec<raptor_api_types::ArtifactRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let rows = artifact::Entity::find()
         .filter(artifact::Column::ModuleId.eq(module_id))
         .all(&st.db)
@@ -169,15 +169,11 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Path((module_id, artifact_id)): Path<(i64, i64)>,
 ) -> Result<Json<raptor_api_types::ArtifactRest>, AppError> {
     let a = find_owned(&st, module_id, artifact_id).await?;
-    Ok(Json(artifact_rest(
-        &a,
-        module_id,
-        &base_url(&st.cfg, &headers),
-    )))
+    Ok(Json(artifact_rest(&a, module_id, &base)))
 }
 
 pub async fn download(

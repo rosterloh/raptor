@@ -2,27 +2,29 @@
 //! auto-confirm toggles. Action/deployment sub-resources live in `actions`,
 //! metadata sub-resources in `metadata`.
 
+use super::MgmtBase;
 use super::mappers::{TargetRest, target_rest};
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
+use crate::domain::version_check::{self, VersionMismatch};
 use crate::entity::{
     action, distribution_set, distribution_set_type, rollout_target_group, target,
     target_attribute, target_metadata, target_tag, target_tag_assignment, target_type,
 };
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::util::{base_url, now_ms, random_token};
+use crate::util::{now_ms, random_token};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use raptor_api_types::{DsRef, TagRef, TargetCreate, TargetUpdate};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, ModelTrait,
     QueryFilter, TransactionTrait,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -106,13 +108,41 @@ fn target_attribute_field(
     }))
 }
 
+/// `assignedDS.<sub>` / `installedDS.<sub>`: the set a target references, by
+/// `id`, `name`, `version` or type (see [`super::distribution_sets::ds_ref_field`]).
+fn target_ds_field(
+    field: &str,
+    op: &crate::fiql::Op,
+    values: &[String],
+) -> Option<Result<sea_orm::sea_query::SimpleExpr, AppError>> {
+    use super::distribution_sets::ds_ref_field;
+    let fk = |col| sea_orm::sea_query::Expr::col((target::Entity, col));
+    ds_ref_field(
+        "assignedds",
+        fk(target::Column::AssignedDsId),
+        field,
+        op,
+        values,
+    )
+    .or_else(|| {
+        ds_ref_field(
+            "installedds",
+            fk(target::Column::InstalledDsId),
+            field,
+            op,
+            values,
+        )
+    })
+}
+
 /// Compiles a FIQL query over targets. Shared by the target list, saved target
-/// filters and rollouts so `tag==beta` and `attribute.<key>==<value>` mean the
-/// same thing everywhere.
+/// filters and rollouts so `tag==beta`, `assignedDS.id==3` and
+/// `attribute.<key>==<value>` mean the same thing everywhere.
 pub fn condition(q: &str) -> Result<sea_orm::Condition, AppError> {
     let expr = crate::fiql::parse(q).map_err(AppError::BadRequest)?;
     let virtual_field = |field: &str, op: &crate::fiql::Op, values: &[String]| {
         super::tags::target_tag_field(field, op, values)
+            .or_else(|| target_ds_field(field, op, values))
             .or_else(|| target_attribute_field(field, *op, values))
     };
     crate::fiql::to_condition_ext(&expr, &fiql_map, &virtual_field)
@@ -128,7 +158,7 @@ pub async fn find_by_cid(db: &DatabaseConnection, cid: &str) -> Result<target::M
 
 pub async fn create(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Json(body): Json<Vec<TargetCreate>>,
 ) -> Result<(StatusCode, Json<Vec<TargetRest>>), AppError> {
@@ -160,7 +190,6 @@ pub async fn create(
     }
 
     // Phase 2: Insert all items
-    let base = base_url(&st.cfg, &headers);
     let interval = st.cfg.ddi.polling_duration();
     let mut out = Vec::with_capacity(body.len());
     for c in body {
@@ -285,19 +314,20 @@ fn attach_refs(
     model: &target::Model,
     sets: &BTreeMap<i64, DsRef>,
     tags: &BTreeMap<i64, Vec<TagRef>>,
+    mismatches: &HashMap<i64, VersionMismatch>,
 ) {
     out.installed_ds = model.installed_ds_id.and_then(|id| sets.get(&id).cloned());
     out.assigned_ds = model.assigned_ds_id.and_then(|id| sets.get(&id).cloned());
     out.tags = tags.get(&model.id).cloned().unwrap_or_default();
+    out.version_mismatch = mismatches.get(&model.id).cloned();
 }
 
 pub async fn list(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Query(p): Query<ListParams>,
 ) -> Result<Json<Paged<TargetRest>>, AppError> {
-    let base = base_url(&st.cfg, &headers);
     let interval = st.cfg.ddi.polling_duration();
     let mut sel = target::Entity::find();
     if let Some(q) = &p.q {
@@ -306,11 +336,12 @@ pub async fn list(
     sel = apply_sort(sel, &p.sort, &fiql_map)?;
     let (rows, total) = page(&st.db, sel, &p).await?;
     let (sets, tags) = batch_refs(&st.db, &rows).await?;
+    let mismatches = version_check::mismatches(&st, &rows).await?;
     let content = rows
         .iter()
         .map(|t| {
             let mut out = target_rest(t, interval, &base, who.role);
-            attach_refs(&mut out, t, &sets, &tags);
+            attach_refs(&mut out, t, &sets, &tags, &mismatches);
             out
         })
         .collect();
@@ -319,7 +350,7 @@ pub async fn list(
 
 pub async fn get_one(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path(cid): Path<String>,
 ) -> Result<Json<TargetRest>, AppError> {
@@ -327,19 +358,15 @@ pub async fn get_one(
     // Same shape as a row of the list, so a consumer does not have to special-case
     // the single-target payload.
     let (sets, tags) = batch_refs(&st.db, std::slice::from_ref(&t)).await?;
-    let mut out = target_rest(
-        &t,
-        st.cfg.ddi.polling_duration(),
-        &base_url(&st.cfg, &headers),
-        who.role,
-    );
-    attach_refs(&mut out, &t, &sets, &tags);
+    let mismatches = version_check::mismatches(&st, std::slice::from_ref(&t)).await?;
+    let mut out = target_rest(&t, st.cfg.ddi.polling_duration(), &base, who.role);
+    attach_refs(&mut out, &t, &sets, &tags, &mismatches);
     Ok(Json(out))
 }
 
 pub async fn update(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    MgmtBase(base): MgmtBase,
     Extension(who): Extension<Principal>,
     Path(cid): Path<String>,
     Json(u): Json<TargetUpdate>,
@@ -366,7 +393,7 @@ pub async fn update(
     Ok(Json(target_rest(
         &t,
         st.cfg.ddi.polling_duration(),
-        &base_url(&st.cfg, &headers),
+        &base,
         who.role,
     )))
 }
@@ -402,8 +429,12 @@ pub async fn delete(
         .filter(rollout_target_group::Column::TargetId.eq(t.id))
         .exec(&txn)
         .await?;
+    let blobs = crate::domain::diagnostics::delete_for_target(&txn, t.id).await?;
     t.delete(&txn).await?;
     txn.commit().await?;
+    for sha in blobs {
+        crate::domain::artifact::gc_blob(&st, &sha).await?;
+    }
     Ok(StatusCode::OK)
 }
 
