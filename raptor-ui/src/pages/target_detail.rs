@@ -208,6 +208,7 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                     "Action history".to_string(),
                     "Tags".to_string(),
                     "Metadata".to_string(),
+                    "Crashes".to_string(),
                 ],
                 selected: tab,
 
@@ -376,6 +377,10 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                     MetadataPanel { prefix: format!("/rest/v1/targets/{}/metadata", cid()) }
                 }
                 // --- end metadata panel ---
+
+                TabPanel { index: 5, selected: tab,
+                    CrashTable { of: CrashesOf::Target(cid()) }
+                }
             }
         }
 

@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 mod actions;
+mod crashes;
 mod distribution_sets;
 mod metadata;
 mod modules;
@@ -18,6 +19,7 @@ mod types;
 mod users;
 
 pub use actions::*;
+pub use crashes::*;
 pub use distribution_sets::*;
 pub use metadata::*;
 pub use modules::*;

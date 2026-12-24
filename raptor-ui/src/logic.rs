@@ -133,6 +133,50 @@ pub fn relative_age(now_ms: i64, then_ms: Option<i64>) -> String {
     }
 }
 
+/// A crash-free percentage, cut rather than rounded so that anything short of
+/// perfect never reads `100%`. `—` while there is no uptime to judge by.
+pub fn crash_free_label(percent: Option<f64>) -> String {
+    match percent {
+        None => "—".into(),
+        Some(p) if p >= 100.0 => "~100%".into(),
+        // The nudge keeps 99.98 from being cut to 99.97 by its binary form.
+        Some(p) => format!("~{:.2}%", ((p * 100.0 + 1e-6).floor() / 100.0).min(99.99)),
+    }
+}
+
+/// The hours behind [`crash_free_label`] and when counting them began.
+pub fn crash_free_note(h: &raptor_api_types::DsHealthRest) -> String {
+    match h.since {
+        None => "no uptime recorded yet".into(),
+        Some(since) => format!(
+            "~{:.1} of {:.1} h · since {}",
+            h.crash_free_hours,
+            h.operational_hours,
+            format_ts(since)
+        ),
+    }
+}
+
+/// `fw 1.0, fw 1.1`, shortened past three sets.
+pub fn set_names(sets: &[raptor_api_types::DsRef]) -> String {
+    const SHOWN: usize = 3;
+    if sets.is_empty() {
+        return "—".into();
+    }
+    let names: Vec<String> = sets
+        .iter()
+        .take(SHOWN)
+        .map(|d| format!("{} {}", d.name, d.version))
+        .collect();
+    let more = sets.len().saturating_sub(SHOWN);
+    let tail = if more > 0 {
+        format!(" +{more}")
+    } else {
+        String::new()
+    };
+    format!("{}{tail}", names.join(", "))
+}
+
 /// What a state *means*, independent of how it is painted.
 ///
 /// This module is compiled and tested on the host and holds no presentation:
@@ -791,5 +835,40 @@ mod tests {
         );
         assert_eq!(api_sort("progress", &fields), None);
         assert_eq!(api_sort("", &fields), None);
+    }
+
+    #[test]
+    fn crash_free_never_overstates() {
+        assert_eq!(crash_free_label(None), "—");
+        assert_eq!(crash_free_label(Some(100.0)), "~100%");
+        assert_eq!(crash_free_label(Some(99.999_999_9)), "~99.99%");
+        assert_eq!(crash_free_label(Some(99.98)), "~99.98%");
+        assert_eq!(crash_free_label(Some(0.0)), "~0.00%");
+    }
+
+    #[test]
+    fn crash_free_note_names_the_start() {
+        let mut h = raptor_api_types::DsHealthRest::default();
+        assert_eq!(crash_free_note(&h), "no uptime recorded yet");
+        h.operational_hours = 12.0;
+        h.crash_free_hours = 11.04;
+        h.since = Some(0);
+        let want = format!("~11.0 of 12.0 h · since {}", format_ts(0));
+        assert_eq!(crash_free_note(&h), want);
+    }
+
+    #[test]
+    fn set_names_shorten() {
+        let sets: Vec<_> = (0..5)
+            .map(|id| raptor_api_types::DsRef {
+                id,
+                name: "fw".into(),
+                version: format!("1.{id}"),
+                ds_type: "os".into(),
+            })
+            .collect();
+        assert_eq!(set_names(&[]), "—");
+        assert_eq!(set_names(&sets[..2]), "fw 1.0, fw 1.1");
+        assert_eq!(set_names(&sets), "fw 1.0, fw 1.1, fw 1.2 +2");
     }
 }
