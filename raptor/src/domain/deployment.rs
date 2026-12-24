@@ -4,6 +4,7 @@
 //! the single place action status and target `update_status` are mutated, so
 //! mgmt and DDI handlers stay consistent.
 
+use crate::domain::health::{Contact, contact};
 use crate::entity::{
     action, action_status, action_status_message, distribution_set, distribution_set_type, target,
     target_type, target_type_ds_type,
@@ -702,6 +703,10 @@ async fn set_target_status(
     tm.update_status = Set(status.into());
     tm.updated_at = Set(now_ms());
     tm.update(&st.db).await?;
+    if installed.is_some() {
+        // Ends the old set's uptime here rather than at the next poll.
+        contact(st, t.id, installed, Contact::Alive(None)).await;
+    }
     publish_target(st, &t.controller_id);
     Ok(())
 }

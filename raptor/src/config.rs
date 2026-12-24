@@ -631,7 +631,7 @@ pub struct PollingSchedule {
 
 /// Caps the number of override rules a config may declare. Rules are
 /// evaluated with one indexed query each on every DDI poll (see
-/// `api::ddi::root::resolve_polling_interval`); this bounds the worst case
+/// `api::ddi::root::polling_interval`); this bounds the worst case
 /// for what's meant to be a handful of incident-shaped overrides, not a
 /// per-device routing table.
 const MAX_POLLING_RULES: usize = 20;

@@ -214,26 +214,11 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-/// The distribution sets and tags a batch of targets refers to, resolved in a
-/// fixed three queries rather than one per row.
-///
-/// `target` stores `assigned_ds_id` / `installed_ds_id` as plain columns, so the
-/// sets are one `IN` lookup over the distinct ids on the page, their type keys a
-/// second, and the tag assignments a third. That is what makes it safe to put
-/// these on a list endpoint at all — the alternative is the caller issuing a
-/// request per row, which is what this exists to remove.
-async fn batch_refs(
+/// The sets with these ids, by id, in two queries. Missing ones are left out.
+pub(super) async fn ds_refs(
     db: &DatabaseConnection,
-    models: &[target::Model],
-) -> Result<(BTreeMap<i64, DsRef>, BTreeMap<i64, Vec<TagRef>>), AppError> {
-    let ds_ids: Vec<i64> = models
-        .iter()
-        .flat_map(|t| [t.assigned_ds_id, t.installed_ds_id])
-        .flatten()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
+    ds_ids: HashSet<i64>,
+) -> Result<BTreeMap<i64, DsRef>, AppError> {
     let mut sets = BTreeMap::new();
     if !ds_ids.is_empty() {
         let ds_rows = distribution_set::Entity::find()
@@ -267,6 +252,27 @@ async fn batch_refs(
             );
         }
     }
+    Ok(sets)
+}
+
+/// The distribution sets and tags a batch of targets refers to, resolved in a
+/// fixed three queries rather than one per row.
+///
+/// `target` stores `assigned_ds_id` / `installed_ds_id` as plain columns, so the
+/// sets are one `IN` lookup over the distinct ids on the page, their type keys a
+/// second, and the tag assignments a third. That is what makes it safe to put
+/// these on a list endpoint at all — the alternative is the caller issuing a
+/// request per row, which is what this exists to remove.
+async fn batch_refs(
+    db: &DatabaseConnection,
+    models: &[target::Model],
+) -> Result<(BTreeMap<i64, DsRef>, BTreeMap<i64, Vec<TagRef>>), AppError> {
+    let ds_ids = models
+        .iter()
+        .flat_map(|t| [t.assigned_ds_id, t.installed_ds_id])
+        .flatten()
+        .collect();
+    let sets = ds_refs(db, ds_ids).await?;
 
     let target_ids: Vec<i64> = models.iter().map(|t| t.id).collect();
     let mut tags: BTreeMap<i64, Vec<TagRef>> = BTreeMap::new();

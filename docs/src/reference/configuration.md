@@ -171,10 +171,10 @@ answer `404`.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `false` | accept reports and run the retention sweep |
+| `enabled` | bool | `false` | accept reports, track uptime for [crash-free hours](../guides/diagnostics.md#crash-free-hours) and run the retention sweep |
 | `max_crashes_per_hour` | integer | `10` | crash reports stored per target in any hour; the next is `429` |
 | `max_attachment_size` | integer (bytes) | `33554432` (32 MiB) | largest core or stacktrace, as uploaded (compressed); beyond it is `429` |
-| `retention_days` | integer | `30` | how long a report is kept, from when raptor received it |
+| `retention_days` | integer | `30` | how long a report is kept, from when raptor received it; also how long a crash group is kept after it was last seen |
 | `max_total_bytes` | integer (bytes) | `1073741824` (1 GiB) | crash data kept across **all** targets; the oldest reports go first |
 | `interval_secs` | integer | `3600` | how often the retention sweep runs |
 
@@ -196,6 +196,9 @@ retention_days = 14
   push out others' reports; `max_crashes_per_hour` limits how fast.
 - Reboot reports are a few dozen bytes each, have no hourly limit and only
   expire by age.
+- Tracking uptime adds a small read and write to every poll. If the database
+  can't keep up, raptor gives up on it after a quarter of a second, logs a
+  warning and answers the poll as usual.
 - Files go to the same store as artifacts ([`[storage]`](#storage--artifact-backend)),
   and are deleted only when no artifact or other report has the same content.
 - Deleting a target deletes its reports. Deleting a distribution set keeps them
