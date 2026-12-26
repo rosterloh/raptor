@@ -12,8 +12,9 @@ mod pages;
 mod theme_tests;
 
 use pages::{
-    Actions, Dashboard, Distributions, DsDetail, Login, ModuleDetail, Modules, NotFound,
-    RolloutDetail, Rollouts, Shell, Tags, TargetDetail, TargetFilters, Targets, Types, Users,
+    Actions, CrashGroupDetail, CrashGroups, Dashboard, Distributions, DsDetail, Login,
+    ModuleDetail, Modules, NotFound, RolloutDetail, Rollouts, Shell, Tags, TargetDetail,
+    TargetFilters, Targets, Types, Users,
 };
 
 const TAILWIND: Asset = asset!("/assets/tailwind.css");
@@ -57,6 +58,10 @@ mod route {
             RolloutDetail { id: i64 },
             #[route("/actions?:filter&:sort&:offset")]
             Actions { filter: String, sort: String, offset: u64 },
+            #[route("/crashgroups?:query&:ds&:sort&:offset")]
+            CrashGroups { query: String, ds: i64, sort: String, offset: u64 },
+            #[route("/crashgroups/:id")]
+            CrashGroupDetail { id: i64 },
             #[route("/users")]
             Users {},
             #[route("/:..route")]
@@ -108,6 +113,18 @@ impl Route {
     pub fn rollouts() -> Self {
         Route::Rollouts {
             query: String::new(),
+            sort: String::new(),
+            offset: 0,
+        }
+    }
+    pub fn crash_groups() -> Self {
+        Self::crash_groups_on(0)
+    }
+    /// The groups seen on one distribution set; `0` for all.
+    pub fn crash_groups_on(ds: i64) -> Self {
+        Route::CrashGroups {
+            query: String::new(),
+            ds,
             sort: String::new(),
             offset: 0,
         }

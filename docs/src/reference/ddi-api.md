@@ -263,7 +263,8 @@ Both answer `201` with `{"id": 17}`.
 | `log` | no | the last log lines, any format, at most 1 MiB |
 
 Parts may come in any order. `coredump` and `stacktrace` are limited by
-`max_attachment_size`. raptor checks how they start but not the rest.
+`max_attachment_size`. raptor checks how they start but not the rest; a
+stacktrace with [frames](#stacktrace-frames) is also grouped by them.
 
 | Manifest key | Type | Required | Description |
 |---|---|---|---|
@@ -276,6 +277,33 @@ Parts may come in any order. `coredump` and `stacktrace` are limited by
 | `build_ids` | string list | no | GNU build-ids of the program and its libraries, in hex; at most 512 |
 
 Other manifest keys are ignored.
+
+### Stacktrace frames
+
+Optional. raptor reads these keys from a `stacktrace` of up to 1 MiB to
+[group crashes](../guides/diagnostics.md#crash-groups), and ignores all others:
+
+```jsonc
+{
+  "threads": [{
+    "crashed": true,              // without it, the first thread is used
+    "frames": [                   // innermost first; the top 10 count
+      { "module": "/usr/lib/libfoo.so.1", "offset": "0x1234" },
+      { "pc": "0x5581c0a04040" }  // looked up in "modules"
+    ]
+  }],
+  "modules": [                    // only needed for "pc"
+    { "path": "/usr/bin/app", "base": "0x5581c0a00000", "end": "0x5581c0a10000" }
+  ]
+}
+```
+
+A frame is either `module` and `offset`, or an absolute `pc`. `base` is the
+lowest address the module is mapped at and `end` the first address after it, so
+an offset is `pc - base`. Addresses are integers or `"0x..."` strings; prefer
+strings, since many JSON tools round large integers. A frame outside every module
+still counts, without its address. A stacktrace in any other shape is accepted
+and grouped by program and signal.
 
 ### Reboot reasons
 

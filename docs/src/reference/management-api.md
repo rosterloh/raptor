@@ -154,6 +154,8 @@ on. The lists work with it off too, so earlier reports stay readable.
     "attachmentSha256": "...",
     "logSize": 5120,
     "logSha256": "...",
+    "controllerId": "device-42",
+    "crashGroupId": 3,                  // see Crash groups
     "createdAt": 1700000003000,         // when raptor received it
     "_links": {
       "attachment": { "href": ".../crashes/17/attachment" },
@@ -167,7 +169,8 @@ on. The lists work with it off too, so earlier reports stay readable.
 
 Fields the device left out (`signal`, `uptimeMs`, `softwareVersion`, the log)
 are omitted, and so is `distributionSetId` when nothing was installed or the set
-has since been deleted. A reboot has `id`, `reason`, `bootId`, `time` and
+has since been deleted. `crashGroupId` is missing until the report is grouped,
+normally at once. A reboot has `id`, `reason`, `bootId`, `time` and
 `createdAt`.
 
 Both lists are newest first unless `sort` says otherwise. `q` and `sort` take
@@ -179,6 +182,41 @@ A core is `application/gzip` named `crash-{id}.core.gz`, a stacktrace
 `application/json`. Both downloads need the `admin` role, since a core can
 contain the device's security token; `read_only` users get `403`. A crash sent
 without a log answers `404` on `log`.
+
+### Crash groups (raptor extension)
+
+Reports with the same signature, see
+[Crash groups](../guides/diagnostics.md#crash-groups). Both roles can read them,
+with `[diagnostics]` on or off.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/rest/v1/crashgroups` | list (paging/sort/FIQL), last seen first by default |
+| `GET` | `/rest/v1/crashgroups/{id}` | one group |
+| `GET` | `/rest/v1/crashgroups/{id}/crashes` | its reports, as in [a target's list](#crash-and-reboot-reports-raptor-extension), without those retention deleted |
+
+```jsonc
+{
+  "id": 3,
+  "title": "app: SIGSEGV in libfoo.so.1+0x1234",
+  "program": "app",                   // file name, not the path
+  "signal": 11,                       // omitted if never given
+  "count": 42,                        // includes reports deleted since
+  "affectedTargets": 5,
+  "firstSeen": 1700000003000,         // raptor's clock
+  "lastSeen": 1700090003000,
+  "distributionSets": [{ "id": 7, "name": "gw-linux", "version": "2026.07", "type": "os_app" }],
+  "_links": {
+    "self": { "href": ".../crashgroups/3" },
+    "crashes": { "href": ".../crashgroups/3/crashes" }
+  }
+}
+```
+
+`q` and `sort` take `id`, `title`, `program`, `signal`, `count`,
+`affectedTargets`, `firstSeen` and `lastSeen`. `q` also takes
+`distributionSetId`: groups with a crash on that set, or with `!=` and `=out=`,
+groups without one.
 
 ## Software modules & artifacts
 
@@ -202,8 +240,29 @@ without a log answers `404` on `log`.
 | `GET` | `/rest/v1/distributionsets/{id}/autoAssignments` | its auto-assignments (paging/sort/FIQL) |
 | `GET` | `/rest/v1/distributionsets/{id}/autoAssignTargetFilters` | target filters whose auto-assignment uses it (deprecated in hawkBit 1.2) |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/assignedSM` | add / list modules |
+| `GET` | `/rest/v1/distributionsets/{id}/health` | crashes and estimated crash-free hours ([raptor extension](#set-health-raptor-extension)) |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/metadata` | create (JSON array) / list metadata |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsets/{id}/metadata/{key}` | get / update / delete one entry |
+
+### Set health (raptor extension)
+
+```jsonc
+// GET /rest/v1/distributionsets/7/health
+{
+  "crashCount": 42,
+  "abnormalReboots": 3,               // watchdog, kernel panic and other faults
+  "affectedTargets": 6,               // with either of the two
+  "operationalHours": 1204.5,
+  "crashFreeHours": 1190.25,
+  "crashFreePercent": 98.81,          // omitted until there is uptime
+  "since": 1700000000000              // when counting began; omitted before
+}
+```
+
+The hours are **estimated** from when devices contact raptor. How, and where that
+is off, is in
+[Crash-free hours](../guides/diagnostics.md#crash-free-hours). The totals cover
+everything since `since`, whatever `retention_days` is. Both roles can read them.
 
 ## Actions (fleet-wide)
 

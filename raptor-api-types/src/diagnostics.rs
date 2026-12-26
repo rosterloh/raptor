@@ -1,6 +1,7 @@
 //! Crash and reboot reports (`/rest/v1/targets/{id}/crashes` and `/reboots`),
-//! a raptor extension with no hawkBit equivalent.
+//! crash groups and set health: raptor extensions with no hawkBit equivalent.
 
+use crate::distribution_sets::DsRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,6 +40,12 @@ pub struct CrashReportRest {
     pub log_size: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub log_sha256: Option<String>,
+    /// The target that crashed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub controller_id: Option<String>,
+    /// `None` until the report has been grouped.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub crash_group_id: Option<i64>,
     /// When raptor received the report, epoch millis.
     pub created_at: i64,
     #[serde(rename = "_links", default)]
@@ -55,4 +62,48 @@ pub struct RebootReportRest {
     pub time: i64,
     /// When raptor received the report, epoch millis.
     pub created_at: i64,
+}
+
+/// Crashes with the same signature (`/rest/v1/crashgroups`). The totals include
+/// reports retention has since deleted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashGroupRest {
+    pub id: i64,
+    /// Such as `app: SIGSEGV in libfoo.so+0x1234`.
+    pub title: String,
+    /// File name of the program that crashed.
+    pub program: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub signal: Option<i32>,
+    pub count: i64,
+    pub affected_targets: i64,
+    /// First and last report, by raptor's clock, epoch millis.
+    pub first_seen: i64,
+    pub last_seen: i64,
+    /// Sets that were installed when it happened, without deleted ones.
+    #[serde(default)]
+    pub distribution_sets: Vec<DsRef>,
+    #[serde(rename = "_links", default)]
+    pub links: Value,
+}
+
+/// `GET /rest/v1/distributionsets/{id}/health`. Hours are an estimate from
+/// when devices contacted raptor.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DsHealthRest {
+    pub crash_count: i64,
+    /// Reboots the device blamed on a fault, such as a watchdog.
+    pub abnormal_reboots: i64,
+    /// Targets with a crash or an abnormal reboot on this set.
+    pub affected_targets: i64,
+    pub operational_hours: f64,
+    pub crash_free_hours: f64,
+    /// `None` until some uptime is recorded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub crash_free_percent: Option<f64>,
+    /// When tracking of this set began, epoch millis.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub since: Option<i64>,
 }

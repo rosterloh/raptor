@@ -211,8 +211,47 @@ pub fn crash_report_rest(
         attachment_sha256: r.attachment_sha256.clone(),
         log_size: r.log_sha256.as_ref().map(|_| r.log_size),
         log_sha256: r.log_sha256.clone(),
+        controller_id: Some(cid.to_string()),
+        crash_group_id: r.group_id,
         created_at: r.created_at,
         links,
+    }
+}
+
+pub fn crash_group_rest(
+    g: &crate::entity::crash_group::Model,
+    distribution_sets: Vec<raptor_api_types::DsRef>,
+    base: &str,
+) -> raptor_api_types::CrashGroupRest {
+    let me = format!("{base}/rest/v1/crashgroups/{}", g.id);
+    raptor_api_types::CrashGroupRest {
+        id: g.id,
+        title: g.title.clone(),
+        program: g.program.clone(),
+        signal: g.signal,
+        count: g.count,
+        affected_targets: g.affected_targets,
+        first_seen: g.first_seen,
+        last_seen: g.last_seen,
+        distribution_sets,
+        links: json!({
+            "self": {"href": me},
+            "crashes": {"href": format!("{me}/crashes")}
+        }),
+    }
+}
+
+pub fn ds_health_rest(t: &crate::domain::health::Totals) -> raptor_api_types::DsHealthRest {
+    let hours = |ms: i64| ms as f64 / 3_600_000.0;
+    let free = t.uptime_ms - t.crashed_ms;
+    raptor_api_types::DsHealthRest {
+        crash_count: t.crashes,
+        abnormal_reboots: t.abnormal_reboots,
+        affected_targets: t.affected_targets,
+        operational_hours: hours(t.uptime_ms),
+        crash_free_hours: hours(free),
+        crash_free_percent: (t.uptime_ms > 0).then(|| 100.0 * free as f64 / t.uptime_ms as f64),
+        since: t.since,
     }
 }
 

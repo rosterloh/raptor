@@ -31,6 +31,8 @@ pub struct Model {
     pub log_size: i64,
     /// When raptor received the report.
     pub created_at: i64,
+    /// Its `crash_group`; `None` until grouped, which the sweep retries.
+    pub group_id: Option<i64>,
     /// Tenant this row belongs to — see `target::Model::tenant` for the rationale.
     #[sea_orm(default_value = "DEFAULT")]
     pub tenant: String,

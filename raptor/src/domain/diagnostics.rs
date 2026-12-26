@@ -1,11 +1,14 @@
 //! Device diagnostics (#191): validating and recording crash and reboot
-//! reports, the hourly crash limit, and the sweep that expires both.
+//! reports, the hourly crash limit, and the sweep that expires both. Grouping
+//! is in [`super::crash_group`], uptime in [`super::health`].
 //!
 //! Limits and retention go by when raptor received a report (`created_at`),
 //! never by the device's own clock, which may say 1970.
 
 use crate::domain::artifact::gc_blob;
+use crate::domain::health::{ABNORMAL_REBOOTS, Contact, contact};
 use crate::domain::quota::assert_quota;
+use crate::domain::{crash_group, health};
 use crate::entity::{crash_report, reboot_report, target};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -194,6 +197,12 @@ pub async fn record_crash(
         signal = r.signal,
         "crash reported"
     );
+    // The report is stored, so neither step may fail the request: that would
+    // delete its blobs. The sweep retries the grouping.
+    if let Err(e) = crash_group::group_report(st, &r).await {
+        tracing::warn!(error = ?e, crash_id = r.id, "crash not grouped");
+    }
+    contact(st, t.id, t.installed_ds_id, Contact::Crash).await;
     Ok(r)
 }
 
@@ -217,6 +226,8 @@ pub async fn record_reboot(
         reason = %r.reason,
         "reboot reported"
     );
+    let abnormal = ABNORMAL_REBOOTS.contains(&r.reason.as_str());
+    contact(st, t.id, t.installed_ds_id, Contact::Reboot { abnormal }).await;
     Ok(r)
 }
 
@@ -238,17 +249,19 @@ pub(crate) async fn delete_for_target<C: ConnectionTrait>(
         .filter(reboot_report::Column::TargetId.eq(target_id))
         .exec(conn)
         .await?;
+    crash_group::delete_for_target(conn, target_id).await?;
+    health::delete_for_target(conn, target_id).await?;
     Ok(shas(&crashes))
 }
 
-/// Forgets a set that is being deleted; its crash reports stay.
+/// Forgets a set that is being deleted, with its health; its crash reports stay.
 pub(crate) async fn clear_ds<C: ConnectionTrait>(conn: &C, ds_id: i64) -> Result<(), AppError> {
     crash_report::Entity::update_many()
         .col_expr(crash_report::Column::DsId, Expr::value(None::<i64>))
         .filter(crash_report::Column::DsId.eq(ds_id))
         .exec(conn)
         .await?;
-    Ok(())
+    health::delete_for_ds(conn, ds_id).await
 }
 
 /// Distinct blobs the given reports hold.
@@ -272,7 +285,8 @@ pub struct Swept {
 }
 
 /// Deletes reports past `retention_days`, then the oldest crash reports until
-/// the rest fit in `max_total_bytes`.
+/// the rest fit in `max_total_bytes`. Also groups reports that have no group,
+/// and drops groups not seen for `retention_days`.
 pub async fn run_sweep(st: &AppState) -> Result<Swept, AppError> {
     let cfg = &st.cfg.diagnostics;
     let mut swept = Swept::default();
@@ -306,6 +320,14 @@ pub async fn run_sweep(st: &AppState) -> Result<Swept, AppError> {
                 .await?
                 .rows_affected;
         }
+        let groups = crash_group::expire(st, cutoff).await?;
+        if groups > 0 {
+            tracing::info!(groups, "expired crash groups");
+        }
+    }
+    let grouped = crash_group::group_pending(st).await?;
+    if grouped > 0 {
+        tracing::info!(crashes = grouped, "grouped earlier crash reports");
     }
     if cfg.max_total_bytes > 0 {
         let max = i64::try_from(cfg.max_total_bytes).unwrap_or(i64::MAX);

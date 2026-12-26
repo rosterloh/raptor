@@ -77,6 +77,8 @@ pub fn DsDetail(id: i64) -> Element {
                         }
                     }
                 }
+                SectionRule { label: "Health" }
+                HealthTiles { id }
                 Card { class: "mt-4",
                     EntityTags { kind: TagKind::Ds, entity_key: id.to_string(), tags }
                 }
@@ -110,6 +112,44 @@ pub fn DsDetail(id: i64) -> Element {
                     }
                 });
             },
+        }
+    }
+}
+
+/// How the set does in the field. The hours are an estimate, and say so.
+#[component]
+fn HealthTiles(id: i64) -> Element {
+    let mut health = use_resource(move || async move { api::ds_health(id).await });
+    const FIGURE: &str =
+        "font-display mt-1.5 text-[28px] leading-none font-bold tabular-nums text-foreground";
+    const NOTE: &str = "mt-1.5 font-mono text-[11px] text-muted-foreground";
+    rsx! {
+        match &*health.read_unchecked() {
+            Some(Ok(h)) => rsx! {
+                div { class: "grid grid-cols-1 gap-px border border-border-soft bg-border-soft sm:grid-cols-3",
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Crash-free hours (estimated)" }
+                        p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent)} }
+                        p { class: NOTE, {logic::crash_free_note(h)} }
+                    }
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Crashes" }
+                        p { class: FIGURE, "{h.crash_count}" }
+                        p { class: NOTE, "{h.abnormal_reboots} abnormal reboots" }
+                    }
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Affected targets" }
+                        p { class: FIGURE, "{h.affected_targets}" }
+                        p { class: NOTE,
+                            Link { to: Route::crash_groups_on(id), class: "hover:text-fg-dim hover:underline",
+                                "Crash groups on this set →"
+                            }
+                        }
+                    }
+                }
+            },
+            Some(Err(e)) => rsx! { ErrorPane { message: e.to_string(), on_retry: move |_| health.restart() } },
+            None => rsx! { p { class: "text-sm text-muted-foreground", "Loading…" } },
         }
     }
 }

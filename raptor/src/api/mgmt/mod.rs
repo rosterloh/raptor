@@ -9,6 +9,7 @@ pub mod action_status_codes;
 pub mod actions;
 pub mod artifacts;
 pub mod auto_assignments;
+pub mod crash_groups;
 pub mod diagnostics;
 pub mod distribution_sets;
 pub mod events;
@@ -104,6 +105,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(metadata::routes())
         .merge(targets::routes())
         .merge(diagnostics::routes())
+        .merge(crash_groups::routes())
         .merge(distribution_sets::routes())
         .merge(actions::routes())
         .merge(action_status_codes::routes())

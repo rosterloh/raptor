@@ -3,6 +3,7 @@
 //! re-evaluation of auto-assign target filters since attributes changed.
 
 use crate::auth::ddi::AuthKind;
+use crate::domain::health::{Contact, contact};
 use crate::domain::version_check;
 use crate::entity::target_attribute;
 use crate::error::AppError;
@@ -43,6 +44,7 @@ pub async fn put_config_data(
         peer.map(|Extension(axum::extract::ConnectInfo(p))| p),
     );
     let t = super::root::get_or_register(&st, &cid, auth, addr.as_deref()).await?;
+    contact(&st, t.id, t.installed_ds_id, Contact::Alive(None)).await;
     check_attribute_lengths(&body.data)?;
     let before = version_check::mismatches(&st, std::slice::from_ref(&t))
         .await?

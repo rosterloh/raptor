@@ -766,7 +766,8 @@ fn diagnostics_shapes() {
         "uptimeMs": 1234, "time": 5, "softwareVersion": "1.4.0",
         "distributionSetId": 7, "buildIds": ["abcd"],
         "attachmentType": "coredump", "attachmentSize": 10,
-        "attachmentSha256": "00", "logSize": 3, "logSha256": "11", "createdAt": 6,
+        "attachmentSha256": "00", "logSize": 3, "logSha256": "11",
+        "controllerId": "d", "crashGroupId": 2, "createdAt": 6,
         "_links": {"attachment": {"href": "http://x/rest/v1/targets/d/crashes/4/attachment"}}
     }));
     // What the device or the target doesn't have is left out.
@@ -777,5 +778,24 @@ fn diagnostics_shapes() {
     }));
     round_trip::<RebootReportRest>(json!({
         "id": 1, "reason": "hardware_watchdog", "bootId": "b1", "time": 5, "createdAt": 6
+    }));
+    round_trip::<CrashGroupRest>(json!({
+        "id": 2, "title": "app: SIGSEGV in app+0x40", "program": "app", "signal": 11,
+        "count": 9, "affectedTargets": 3, "firstSeen": 5, "lastSeen": 6,
+        "distributionSets": [{"id": 7, "name": "fw", "version": "1.0", "type": "os"}],
+        "_links": {"self": {"href": "http://x/rest/v1/crashgroups/2"}}
+    }));
+    round_trip::<CrashGroupRest>(json!({
+        "id": 2, "title": "app: crash", "program": "app", "count": 1, "affectedTargets": 1,
+        "firstSeen": 5, "lastSeen": 5, "distributionSets": [], "_links": {}
+    }));
+    round_trip::<DsHealthRest>(json!({
+        "crashCount": 2, "abnormalReboots": 1, "affectedTargets": 2, "operationalHours": 10.5,
+        "crashFreeHours": 9.25, "crashFreePercent": 88.1, "since": 5
+    }));
+    // No uptime yet: no percentage, rather than 100.
+    round_trip::<DsHealthRest>(json!({
+        "crashCount": 0, "abnormalReboots": 0, "affectedTargets": 0, "operationalHours": 0.0,
+        "crashFreeHours": 0.0
     }));
 }

@@ -459,3 +459,30 @@ pub async fn assign(app: &Router, cid: &str, ds: i64) -> i64 {
         .as_i64()
         .unwrap()
 }
+
+/// Creates an `os` set holding a module of the same name; returns its id.
+pub async fn create_ds(app: &Router, name: &str) -> i64 {
+    let m = create_module(app, name).await;
+    let body = json!([{"name": name, "version": "1.0", "type": "os", "modules": [{"id": m}]}]);
+    let resp = app
+        .clone()
+        .oneshot(req("POST", "/rest/v1/distributionsets", Some(body)))
+        .await
+        .unwrap();
+    body_json(resp).await[0]["id"].as_i64().unwrap()
+}
+
+/// Records `ds` as the target's installed set, without any device contact.
+pub async fn set_installed(st: &AppState, cid: &str, ds: i64) {
+    use raptor::entity::target;
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+    let t = target::Entity::find()
+        .filter(target::Column::ControllerId.eq(cid))
+        .one(&st.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut t: target::ActiveModel = t.into();
+    t.installed_ds_id = Set(Some(ds));
+    t.update(&st.db).await.unwrap();
+}

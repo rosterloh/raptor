@@ -182,6 +182,7 @@ fn nav_groups(admin: bool) -> Vec<NavGroup> {
                 ("Dashboard", Route::Dashboard {}),
                 ("Targets", Route::targets()),
                 ("Target filters", Route::target_filters()),
+                ("Crash groups", Route::crash_groups()),
             ],
         ),
         (
@@ -225,8 +226,8 @@ mod tests {
                 .map(|(_, links)| links.len())
                 .sum::<usize>()
         };
-        assert_eq!(count(false), 9);
-        assert_eq!(count(true), 10, "admins also get Users");
+        assert_eq!(count(false), 10);
+        assert_eq!(count(true), 11, "admins also get Users");
         let groups = nav_groups(false);
         assert_eq!(
             groups.iter().map(|(name, _)| *name).collect::<Vec<_>>(),

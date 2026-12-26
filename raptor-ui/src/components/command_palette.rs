@@ -27,6 +27,7 @@ fn nav_items() -> Vec<(&'static str, Route)> {
         ("Dashboard", Route::Dashboard {}),
         ("Targets", Route::targets()),
         ("Target filters", Route::target_filters()),
+        ("Crash groups", Route::crash_groups()),
         ("Distributions", Route::distributions()),
         ("Modules", Route::modules()),
         ("Rollouts", Route::rollouts()),
