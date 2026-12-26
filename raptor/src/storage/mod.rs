@@ -116,22 +116,35 @@ impl ArtifactStore {
         S: futures::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
+        let sp = self.spool(stream).await?;
+        self.commit(sp).await
+    }
+
+    /// Write `stream` to a spool file and hash it, without committing it, so
+    /// a caller can check the bytes ([`Spooled::open`]) before [`Self::commit`].
+    pub async fn spool<S, E>(&self, stream: S) -> Result<Spooled, AppError>
+    where
+        S: futures::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+        E: std::fmt::Display,
+    {
         let tmp = self.spool.join(crate::util::random_token());
-        let meta = match spool_and_hash(&tmp, stream).await {
-            Ok(meta) => meta,
+        match spool_and_hash(&tmp, stream).await {
+            Ok(meta) => Ok(Spooled { path: tmp, meta }),
             Err(e) => {
                 let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(e);
+                Err(e)
             }
-        };
-        let committed = match &self.backend {
-            Backend::Fs(f) => f.commit(&tmp, &meta.sha256).await,
-            Backend::S3(s) => s.commit(&tmp, &meta).await,
-        };
-        // fs renamed it away on success; anything left is ours to clean up.
-        let _ = tokio::fs::remove_file(&tmp).await;
-        committed?;
-        Ok(meta)
+        }
+    }
+
+    /// Commit a spooled upload to the backend.
+    pub async fn commit(&self, sp: Spooled) -> Result<StoredArtifact, AppError> {
+        match &self.backend {
+            Backend::Fs(f) => f.commit(&sp.path, &sp.meta.sha256).await,
+            Backend::S3(s) => s.commit(&sp.path, &sp.meta).await,
+        }?;
+        // fs renamed it away on success; dropping `sp` removes anything left.
+        Ok(sp.meta.clone())
     }
 
     /// Stream a blob's bytes, or only `range` of them (half-open, already
@@ -160,6 +173,27 @@ impl ArtifactStore {
             Backend::Fs(f) => f.remove(sha256).await,
             Backend::S3(s) => s.remove(sha256).await,
         }
+    }
+}
+
+/// An upload written to the local spool but not committed; dropping it
+/// removes the spool file.
+pub struct Spooled {
+    path: PathBuf,
+    pub meta: StoredArtifact,
+}
+
+impl Spooled {
+    /// Stream the spooled bytes, or only `range` of them, like
+    /// [`ArtifactStore::open`].
+    pub async fn open(&self, range: Option<Range<u64>>) -> std::io::Result<ByteStream> {
+        fs::open_path(&self.path, range).await
+    }
+}
+
+impl Drop for Spooled {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

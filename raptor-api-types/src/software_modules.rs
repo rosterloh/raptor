@@ -112,3 +112,37 @@ pub struct SmTypeRest {
     #[serde(rename = "_links", default)]
     pub links: Value,
 }
+
+/// A public signing key registered on a software-module type (raptor
+/// extension, #197): artifacts uploaded to modules of a type with keys must be
+/// MCUboot images signed by one of them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SmTypeKeyRest {
+    pub id: i64,
+    /// `ecdsa-p256`, `ecdsa-p384`, `ed25519`, `rsa-2048` or `rsa-3072`.
+    pub algorithm: String,
+    /// Lowercase hex SHA-256 of the key: the `KEYHASH` TLV of an image signed
+    /// with it and hashed with SHA-256.
+    pub key_hash: String,
+    /// SubjectPublicKeyInfo PEM, as registered.
+    pub pem: String,
+    pub created_at: i64,
+    #[serde(rename = "_links", default)]
+    pub links: Value,
+}
+
+/// Body of `POST /rest/v1/softwaremoduletypes/{id}/keys`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SmTypeKeyCreate {
+    pub pem: String,
+}
+
+/// Answer of `POST /rest/v1/softwaremoduletypes/{id}/keys/verify` for a file
+/// an upload would accept: the key hash that signed it, or none when the type
+/// has no keys.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SmTypeKeyCheck {
+    pub key_hash: Option<String>,
+}

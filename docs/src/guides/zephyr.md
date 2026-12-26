@@ -170,6 +170,13 @@ module. `raptorctl module get`, `ds get` and the console show the hash, so a
 dev-key image or a missed key rotation shows up before the rollout. See
 [MCUboot images](modules-artifacts.md#mcuboot-images-signing-key-and-version).
 
+To refuse such an image outright, register your public key on the module type
+(`raptorctl module type key add firmware root-ec-p256.pub.pem`). An upload or
+`raptorctl publish` of an image signed by any other key, such as MCUboot's dev
+key when sysbuild has no `SB_CONFIG_BOOT_SIGNATURE_KEY_FILE`, then fails with
+`400` before anything is created. See
+[Rejecting images not signed by a registered key](modules-artifacts.md#rejecting-images-not-signed-by-a-registered-key).
+
 ## Update size: no delta, but compression
 
 Delta updates aren't available for Zephyr application images today. This was

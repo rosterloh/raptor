@@ -28,6 +28,7 @@ mod m20261214_000001_action_status_code;
 mod m20261215_000001_auto_assignment;
 mod m20261219_000001_diagnostics;
 mod m20261224_000001_crash_groups;
+mod m20261226_000001_sm_type_key;
 
 pub struct Migrator;
 
@@ -59,6 +60,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261215_000001_auto_assignment::Migration),
             Box::new(m20261219_000001_diagnostics::Migration),
             Box::new(m20261224_000001_crash_groups::Migration),
+            Box::new(m20261226_000001_sm_type_key::Migration),
         ]
     }
 }

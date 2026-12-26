@@ -101,7 +101,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(software_modules::routes())
         .merge(artifacts::routes(max_artifact_size))
-        .merge(types::routes())
+        .merge(types::routes(max_artifact_size))
         .merge(metadata::routes())
         .merge(targets::routes())
         .merge(diagnostics::routes())

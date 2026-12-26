@@ -112,6 +112,13 @@ rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto
 reqwest = { version = "0.13", features = ["stream"] }
 url = "2"
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
+# MCUboot signature check (#197). Already built for jsonwebtoken's rust_crypto;
+# keep their majors in step with it. RustCrypto rather than ring: verification
+# takes the streamed image hash (prehash), which ring has no API for.
+p256 = { version = "0.13", features = ["ecdsa", "pem"] }
+p384 = { version = "0.13", features = ["ecdsa", "pem"] }
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+rsa = { version = "0.9", features = ["sha2"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

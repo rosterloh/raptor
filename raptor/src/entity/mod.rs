@@ -23,6 +23,7 @@ pub mod rollout;
 pub mod rollout_group;
 pub mod rollout_target_group;
 pub mod sm_metadata;
+pub mod sm_type_key;
 pub mod software_module;
 pub mod software_module_type;
 pub mod target;

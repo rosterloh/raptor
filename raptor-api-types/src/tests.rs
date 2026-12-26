@@ -438,6 +438,19 @@ fn sm_type_rest_shape() {
 }
 
 #[test]
+fn sm_type_key_shapes() {
+    round_trip::<SmTypeKeyRest>(json!({
+        "id": 3, "algorithm": "ecdsa-p256", "keyHash": "89a4",
+        "pem": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n",
+        "createdAt": 1,
+        "_links": {"self": {"href": "http://x/rest/v1/softwaremoduletypes/1/keys/3"}}
+    }));
+    round_trip::<SmTypeKeyCreate>(json!({"pem": "p"}));
+    round_trip::<SmTypeKeyCheck>(json!({"keyHash": "89a4"}));
+    round_trip::<SmTypeKeyCheck>(json!({"keyHash": null}));
+}
+
+#[test]
 fn ds_type_rest_shape() {
     round_trip::<DsTypeRest>(json!({
         "id": 1, "key": "os_app", "name": "OS with apps", "description": null,
