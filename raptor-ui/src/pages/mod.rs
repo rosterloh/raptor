@@ -2,6 +2,7 @@
 //! enum; re-exported here so `main` can import them flatly.
 
 mod actions;
+mod crash_groups;
 mod dashboard;
 mod distributions;
 mod ds_detail;
@@ -20,6 +21,7 @@ mod types;
 mod users;
 
 pub use actions::Actions;
+pub use crash_groups::{CrashGroupDetail, CrashGroups};
 pub use dashboard::Dashboard;
 pub use distributions::Distributions;
 pub use ds_detail::DsDetail;

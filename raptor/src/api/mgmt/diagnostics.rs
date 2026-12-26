@@ -32,7 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/rest/v1/targets/{cid}/reboots", get(reboots))
 }
 
-fn crash_column(f: &str) -> Option<crash_report::Column> {
+pub(super) fn crash_column(f: &str) -> Option<crash_report::Column> {
     use crash_report::Column as C;
     Some(match f {
         "id" => C::Id,
@@ -61,7 +61,7 @@ fn reboot_column(f: &str) -> Option<reboot_report::Column> {
 }
 
 /// Applies `q` and `sort`, newest first (by `id`) when there is no `sort`.
-fn filtered<E: EntityTrait>(
+pub(super) fn filtered<E: EntityTrait>(
     mut sel: Select<E>,
     p: &ListParams,
     map: &dyn Fn(&str) -> Option<E::Column>,

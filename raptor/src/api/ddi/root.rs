@@ -5,7 +5,9 @@
 //! by every other DDI handler.
 
 use crate::auth::ddi::AuthKind;
+use crate::config::{PollingInterval, PollingSchedule};
 use crate::domain::deployment::active_action;
+use crate::domain::health::{Contact, contact};
 use crate::entity::{action, target};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -29,13 +31,13 @@ use std::net::SocketAddr;
 /// accepts a filter, rather than a second, parallel evaluator that could
 /// drift from it. First match wins; with no rules configured (the common
 /// case) this issues no extra query at all.
-async fn resolve_polling_interval(st: &AppState, t: &target::Model) -> Result<String, AppError> {
+async fn polling_interval(st: &AppState, t: &target::Model) -> Result<PollingInterval, AppError> {
     let schedule = st.cfg.ddi.polling_schedule().unwrap_or_else(|_| {
         // Startup validation (main.rs) already rejects a malformed
         // `polling_interval`; this only guards handlers built directly on a
         // `Config` that skipped that step (e.g. some test harnesses).
-        crate::config::PollingSchedule {
-            default: crate::config::PollingInterval {
+        PollingSchedule {
+            default: PollingInterval {
                 duration: std::time::Duration::from_secs(300),
                 deviation_percent: 0,
             },
@@ -65,10 +67,10 @@ async fn resolve_polling_interval(st: &AppState, t: &target::Model) -> Result<St
             .await?
             .is_some();
         if matched {
-            return Ok(rule.interval.resolve());
+            return Ok(rule.interval);
         }
     }
-    Ok(schedule.default.resolve())
+    Ok(schedule.default)
 }
 
 /// Looks up (or auto-registers) the polling target and stamps `last_poll_at`.
@@ -144,7 +146,10 @@ pub async fn poll(
     let addr = client_address(&st.cfg, &headers, peer.map(|Extension(ConnectInfo(p))| p));
     let t = get_or_register(&st, &cid, auth, addr.as_deref()).await?;
     let base = super::ddi_base(&base_url(&st.cfg, &headers), &st.cfg.tenant, &cid);
-    let sleep = resolve_polling_interval(&st, &t).await?;
+    let interval = polling_interval(&st, &t).await?;
+    let sleep = interval.resolve();
+    let alive = Contact::Alive(Some(interval.duration));
+    contact(&st, t.id, t.installed_ds_id, alive).await;
 
     let mut links = Map::new();
     // Only ask for attributes when we actually want them: clients such as the

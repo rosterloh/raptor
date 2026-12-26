@@ -5,9 +5,11 @@ reason for each reboot. raptor files them under the target, next to the release
 it was running, and keeps them for as long as you allow. It is a raptor
 extension: hawkBit has nothing like it, and DDI clients are unaffected.
 
-Grouping crashes, symbolication and a console page are not there yet
-([#188](https://github.com/rosterloh/raptor/issues/188)); for now you list
-reports over the Management API and open cores in `gdb` yourself.
+raptor groups crashes that look the same and estimates the
+[crash-free hours](#crash-free-hours) of each distribution set, in the console
+and over the Management API. Symbolication is not there yet
+([#188](https://github.com/rosterloh/raptor/issues/188)): you open cores in
+`gdb` yourself.
 
 ## Turn it on
 
@@ -80,6 +82,10 @@ Put `kernel.core_pattern = |/usr/local/sbin/raptor-crash %P %s %t` in
 `/etc/sysctl.d/` to keep it across reboots. The script spools the core to
 `/var/tmp` first, so leave room there for one compressed core.
 
+> **Core dumps are grouped only by program and signal**, because raptor does not
+> unwind them. Every `SIGSEGV` of one program lands in one group, whatever the
+> cause. Send a [stacktrace](#send-a-stacktrace-instead) to tell them apart.
+
 ## Send crashes from `systemd-coredump`
 
 Where `systemd-coredump` already collects cores, leave it in place and forward
@@ -115,11 +121,15 @@ done
 
 A device that unwinds on its own, or can't afford to upload cores, sends
 `stacktrace` in place of `coredump`: any JSON object. raptor stores it as is.
+If it has the [frames raptor understands](../reference/ddi-api.md#stacktrace-frames),
+crashes are grouped by them.
 
 ```bash
 curl -H @/etc/raptor-diag/header \
   -F 'manifest={"boot_id": "5f0c", "time": 1700000000000, "program": "/usr/bin/app"}' \
-  -F 'stacktrace=@trace.json' \
+  -F 'stacktrace={"threads": [{"crashed": true, "frames": [
+        {"module": "/usr/lib/libfoo.so.1", "offset": "0x1234"},
+        {"module": "/usr/bin/app", "offset": "0x40"}]}]}' \
   https://raptor.example.com/DEFAULT/diag/v1/device-42/crashes
 ```
 
@@ -160,8 +170,68 @@ gunzip crash.core.gz
 gdb /path/to/unstripped/app crash.core
 ```
 
-Use the binary from the release the crash came from. `distributionSetId` is the
+Or download it from the **Crashes** tab of the target in the console. Use the
+binary from the release the crash came from. `distributionSetId` is the
 set raptor had recorded as installed when the report arrived. A device that
 crashes after booting a new image but before
 [reporting success](./reporting-success.md) is still filed under the old set,
 so check `softwareVersion`, which the device states itself.
+
+## Crash groups
+
+Crashes with the same signature share a group. The signature is the program,
+the signal and the top 10 frames of the crashed thread as module + offset, so
+the address a library was loaded at does not matter. Programs and modules count
+by file name: `/lib/libc.so.6` and `/usr/lib/libc.so.6` are the same.
+
+- Without usable frames, the program and signal alone decide. That covers
+  **every core dump**, and stacktraces that are over 1 MiB or in another shape.
+- **A bug usually gets a new group with each release**, because rebuilding moves
+  the offsets. Matching them across builds needs symbolication.
+
+A group keeps its count, affected targets, sets and first and last seen after
+retention has deleted the reports. It goes once it has not been seen for
+`retention_days`; if the crash returns, a new group starts. Deleting a target
+takes its crashes out of the totals.
+
+Reports from before raptor grouped crashes are grouped by the first retention
+sweep, right after startup.
+
+```bash
+# what crashes most on set 7
+curl -u admin:pw 'localhost:8088/rest/v1/crashgroups?q=distributionSetId==7&sort=count:DESC'
+```
+
+## Crash-free hours
+
+`GET /rest/v1/distributionsets/{id}/health` and the set's page in the console
+show how long devices ran the set, and how much of that was crash-free. **This
+is an estimate**: devices don't report their uptime, so raptor derives it from
+when they contact it.
+
+- A contact is a poll, an attribute upload, a crash or reboot report, or the
+  feedback that marks a set installed. The time between two contacts counts as
+  uptime of the installed set if it is at most **3 polling intervals**. A longer
+  silence counts as nothing.
+- An hour (by the clock, UTC) in which the device crashed is not crash-free: all
+  of its uptime in that hour is taken off. A reboot for `hardware_watchdog`,
+  `software_watchdog`, `kernel_panic`, `assertion`, `cpu_fault`, `memory_fault`,
+  `clock_fault` or `security_fault` does the same. Those are counted separately,
+  as abnormal reboots.
+- Counting starts when a device first contacts raptor on the set, with
+  `[diagnostics]` enabled, and never looks back: raptor keeps no record of
+  earlier polls. `since` says when. Until there is uptime, there is no
+  percentage.
+
+Where the estimate is off:
+
+| Situation | Effect |
+|---|---|
+| down for less than 3 intervals: a reboot, a short outage | counted as uptime |
+| a long install without polls, or a device polling slower than it was told | uptime missed |
+| a device going offline | up to one interval missed |
+| a crash report sent late | counts against the hour it arrives in |
+| a new image that crashes before it [reports success](./reporting-success.md) | counts against the old set |
+| a reboot report sent twice | counted twice as an abnormal reboot |
+
+Deleting a target takes its hours and crashes out of its sets' health.

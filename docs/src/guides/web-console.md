@@ -85,6 +85,9 @@ The console surfaces the core read/observe workflow and common actions:
   an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version),
 - rollouts and rollout detail,
 - the actions feed,
+- [crash groups](diagnostics.md#crash-groups), a target's crashes, and the
+  estimated [crash-free hours](diagnostics.md#crash-free-hours) of a distribution
+  set on its detail page,
 - users (admins only).
 
 ### Live updates

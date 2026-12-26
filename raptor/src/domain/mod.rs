@@ -9,9 +9,11 @@
 pub mod artifact;
 pub mod auto_assignment;
 pub mod cleanup;
+pub mod crash_group;
 pub mod deployment;
 pub mod diagnostics;
 pub mod distribution_set;
+pub mod health;
 pub mod maintenance;
 pub mod mcuboot;
 pub mod quota;
