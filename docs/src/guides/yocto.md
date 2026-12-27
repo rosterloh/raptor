@@ -54,10 +54,11 @@ BitBake task. BitBake writes what a task sees into its logs, signatures and
 shared state, and could then skip the upload on the next build because nothing
 changed.
 
-Stage the tool once per build directory:
+First stage the tool and note its path. This needs no credentials:
 
 ```console
 $ bitbake raptorctl-native -c addto_recipe_sysroot
+$ raptorctl="$(bitbake-getvar -r raptorctl-native --value STAGING_DIR_NATIVE)/usr/bin/raptorctl"
 ```
 
 Then publish, with the server and credentials taken from the environment:
@@ -65,15 +66,18 @@ Then publish, with the server and credentials taken from the environment:
 ```console
 $ export RAPTOR_URL=https://raptor.example.com
 $ export RAPTOR_TOKEN=...      # from your CI's secret store
-$ oe-run-native raptorctl-native raptorctl publish \
-    tmp/deploy/images/qemux86-64/update.swu \
+$ "$raptorctl" publish tmp/deploy/images/qemux86-64/update.swu \
     --name rootfs --version 2.1.0 --module-type os
 ```
 
+> Don't run any BitBake command while the credentials are exported, and that
+> includes `oe-run-native`. Each one writes its whole environment to
+> `bitbake-cookerdaemon.log` in the build directory.
+
 `RAPTOR_TOKEN` is a JWT from your
 [OIDC provider](./authentication.md#single-sign-on-oidc). Without OIDC, set
-`RAPTOR_USER` and `RAPTOR_PASS` instead. In CI, export them only in the publish
-step, after the build. Don't put them in `conf/local.conf`, a recipe or
+`RAPTOR_USER` and `RAPTOR_PASS` instead. In CI, give them only to the publish
+step. Don't put them in `conf/local.conf`, a recipe or
 `BB_ENV_PASSTHROUGH_ADDITIONS`: each of those makes them BitBake metadata.
 
 `publish` creates the software module and the distribution set. Assigning it to
