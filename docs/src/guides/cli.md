@@ -17,8 +17,9 @@ Each [GitHub Release](https://github.com/rosterloh/raptor/releases) attaches
 "github:rosterloh/raptor" = { version = "1.3.2", bin = "raptorctl" }
 ```
 
-The server's `.deb` also ships `/usr/bin/raptorctl`. Elsewhere, build it from
-source with `cargo build --release -p raptor-cli`.
+The server's `.deb` also ships `/usr/bin/raptorctl`, and there is a
+[Yocto recipe](./yocto.md). Elsewhere, build it from source with
+`cargo build --release -p raptor-cli`.
 
 ## Login
 
