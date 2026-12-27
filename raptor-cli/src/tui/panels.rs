@@ -395,7 +395,7 @@ fn hints(mode: &Mode, focus: Focus) -> &'static str {
         }
         Mode::Search { .. } | Mode::TagInput { .. } => "[Enter] apply  [Esc] cancel",
         Mode::Assign { .. } => {
-            "[↑↓] move  type to filter  [Enter] assign  [Del] delete set  [Esc] cancel"
+            "[↑↓] move  [Tab] action type  [Enter] assign  [Del] delete set  [Esc] cancel"
         }
         Mode::ConfirmCancel { .. }
         | Mode::ConfirmForce { .. }
@@ -429,9 +429,24 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+/// Shortens `s` to `max` columns by cutting its middle: controller IDs often
+/// share a prefix and differ only at the end.
+fn shorten(s: &str, max: usize) -> String {
+    if Span::raw(s).width() <= max {
+        return s.into();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() && Span::raw(chars.iter().collect::<String>()).width() >= max {
+        chars.remove(chars.len() / 2);
+    }
+    chars.insert(chars.len().div_ceil(2), '…');
+    chars.into_iter().collect()
+}
+
 fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let Mode::Assign {
         cid,
+        action_type,
         filter,
         items,
         list,
@@ -449,11 +464,21 @@ fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         .iter()
         .map(|d| ListItem::new(format!("{} {}:{}", d.id, d.name, d.version)))
         .collect();
+    // Enter assigns at once, so the title must always show the whole type:
+    // the target gives way. 4 = the two corners and the title's padding.
+    let fixed = Span::raw(format!("assign to  · {action_type}")).width() + 4;
+    let cid = shorten(cid, usize::from(rect.width).saturating_sub(fixed));
+    let filter = if filter.is_empty() {
+        " type to filter ".into()
+    } else {
+        format!(" filter: {filter} ")
+    };
     let block = panel(
         theme,
-        format!("assign to {cid} · filter: {filter}"),
+        format!("assign to {cid} · {action_type}"),
         theme.accent,
-    );
+    )
+    .title_bottom(Span::styled(filter, Style::default().fg(theme.fg)));
     f.render_stateful_widget(
         List::new(rows)
             .block(block)
@@ -464,13 +489,14 @@ fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 }
 
 fn draw_help_modal(f: &mut Frame, theme: &Theme, area: Rect) {
-    let rect = centered(area, 50, 16);
+    let rect = centered(area, 50, 17);
     f.render_widget(Clear, rect);
     let lines = [
         "↑↓ / j k   move selection",
         "g / G      first / last",
         "/          filter targets (server-side FIQL)",
         "a          assign a distribution set",
+        "Tab        in the assign list: next action type",
         "t          tag the selected target",
         "y          copy controller ID to the clipboard",
         "c          cancel the active action",
@@ -534,8 +560,12 @@ mod tests {
     }
 
     fn test_app() -> App {
+        test_app_at("http://127.0.0.1:1".into())
+    }
+
+    fn test_app_at(url: String) -> App {
         let cfg = Resolved {
-            url: "http://127.0.0.1:1".into(),
+            url,
             user: "u".into(),
             pass: "p".into(),
             token: None,
@@ -579,6 +609,113 @@ mod tests {
         handle_key(&mut app, key(crossterm::event::KeyCode::Enter));
         let (status, _) = app.status.as_ref().unwrap();
         assert!(status.ends_with("to b…"), "{status}");
+    }
+
+    /// Opens the picker, presses Tab `tabs` times then Enter, and returns the
+    /// JSON body the server receives.
+    async fn assigned_body(tabs: usize) -> serde_json::Value {
+        use crossterm::event::KeyCode;
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut conn = BufReader::new(listener.accept().unwrap().0);
+            let (mut line, mut len) = (String::new(), 0);
+            while conn.read_line(&mut line).unwrap() > 2 {
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            conn.read_exact(&mut body).unwrap();
+            conn.get_mut()
+                .write_all(b"HTTP/1.1 500 x\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+            tx.send(serde_json::from_slice(&body).unwrap()).unwrap();
+        });
+
+        let mut app = test_app_at(url);
+        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw")])));
+        for _ in 0..tabs {
+            handle_key(&mut app, key(KeyCode::Tab));
+        }
+        handle_key(&mut app, key(KeyCode::Enter));
+        tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+            .await
+            .expect("no request sent")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn assign_sends_the_chosen_action_type() {
+        for (tabs, want) in ["forced", "soft", "downloadonly", "forced"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                assigned_body(tabs).await,
+                serde_json::json!({"id": 7, "type": want}),
+                "after {tabs} Tabs"
+            );
+        }
+    }
+
+    /// Enter assigns at once, so target and type must both be on screen; a long
+    /// controller ID or filter gives way, never the type.
+    #[tokio::test]
+    async fn assign_picker_names_target_and_type_at_the_minimum_size() {
+        use crossterm::event::KeyCode;
+        let mut app = test_app();
+        app.handle_msg(Msg::DsList("dev-1".into(), Ok(vec![ds(7, "fw")])));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" assign to dev-1 · forced "), "{s}");
+        assert!(s.contains("[Tab] action type"), "{s}");
+        assert!(s.contains("[Esc] cancel"), "hints are clipped: {s}");
+
+        let long = format!("plant-{}-000123", "x".repeat(80));
+        app.mode = Mode::Normal;
+        app.handle_msg(Msg::DsList(long, Ok(vec![ds(7, "fw")])));
+        for c in "f".repeat(70).chars() {
+            handle_key(&mut app, key(KeyCode::Char(c)));
+        }
+        for want in ["forced", "soft", "downloadonly"] {
+            let s = screen(&mut app, 80, 24);
+            assert!(s.contains(" assign to plant-x"), "{s}");
+            assert!(s.contains(&format!("-000123 · {want} ")), "{s}");
+            assert!(s.contains("filter: fff"), "Tab must keep the filter: {s}");
+            handle_key(&mut app, key(KeyCode::Tab));
+        }
+    }
+
+    /// The last choice is not remembered: a reopened picker is `forced` again.
+    #[tokio::test]
+    async fn assign_picker_reopens_on_forced() {
+        use crossterm::event::KeyCode;
+        let mut app = test_app();
+        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw")])));
+        handle_key(&mut app, key(KeyCode::Tab));
+        assert!(screen(&mut app, 80, 24).contains("assign to a · soft"));
+        handle_key(&mut app, key(KeyCode::Esc));
+        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw")])));
+        assert!(screen(&mut app, 80, 24).contains("assign to a · forced"));
+    }
+
+    #[tokio::test]
+    async fn help_fits_at_the_minimum_size() {
+        let mut app = test_app();
+        app.mode = Mode::Help;
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("in the assign list: next action type"), "{s}");
+        assert!(s.contains("press any key to close"), "{s}");
+    }
+
+    #[test]
+    fn shorten_cuts_the_middle_to_display_width() {
+        assert_eq!(shorten("dev-1", 5), "dev-1");
+        assert_eq!(shorten("abcdefgh", 5), "ab…gh");
+        assert!(Span::raw(shorten(&"设".repeat(40), 31)).width() <= 31);
     }
 
     fn rollout(id: i64, name: &str) -> raptor_api_types::RolloutRest {
