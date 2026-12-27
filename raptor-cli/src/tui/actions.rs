@@ -177,6 +177,7 @@ fn handle_tag_input(app: &mut App, key: KeyEvent) {
 fn handle_assign(app: &mut App, key: KeyEvent) {
     let Mode::Assign {
         cid,
+        action_type,
         filter,
         items,
         list,
@@ -207,6 +208,14 @@ fn handle_assign(app: &mut App, key: KeyEvent) {
             filter.push(c);
             list.select_first();
         }
+        // `timeforced` needs a date, which the picker can't take.
+        KeyCode::Tab => {
+            *action_type = match *action_type {
+                "forced" => "soft",
+                "soft" => "downloadonly",
+                _ => "forced",
+            };
+        }
         // Letters filter, so delete gets a key that can't be typed into it.
         KeyCode::Delete => {
             if let Some(&idx) = list.selected().and_then(|i| filtered.get(i)) {
@@ -220,22 +229,22 @@ fn handle_assign(app: &mut App, key: KeyEvent) {
         KeyCode::Enter => {
             if let Some(&idx) = list.selected().and_then(|i| filtered.get(i)) {
                 let ds = &items[idx];
-                let (cid, ds_id) = (cid.clone(), ds.id);
+                let (cid, ds_id, action_type) = (cid.clone(), ds.id, *action_type);
                 let label = format!("{}:{}", ds.name, ds.version);
                 app.mode = Mode::Normal;
                 app.set_status(format!("assigning {label} to {cid}…"));
-                spawn_assign(app, cid, ds_id);
+                spawn_assign(app, cid, ds_id, action_type);
             }
         }
         _ => {}
     }
 }
 
-fn spawn_assign(app: &App, cid: String, ds_id: i64) {
+fn spawn_assign(app: &App, cid: String, ds_id: i64, action_type: &str) {
     let client = app.client.clone();
     let body = DsAssignment {
         id: ds_id,
-        assign_type: None,
+        assign_type: Some(action_type.into()),
         forcetime: None,
         maintenance_window: None,
         external_ref: None,

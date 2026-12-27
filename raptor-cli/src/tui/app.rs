@@ -48,6 +48,8 @@ pub enum Mode {
     },
     Assign {
         cid: String,
+        /// Wire name of the action type Enter sends.
+        action_type: &'static str,
         filter: String,
         items: Vec<DsRest>,
         /// Indexes the filtered list; kept across frames for its scroll offset.
@@ -301,6 +303,7 @@ impl App {
                 if matches!(self.mode, Mode::Normal) {
                     self.mode = Mode::Assign {
                         cid,
+                        action_type: "forced",
                         filter: String::new(),
                         items,
                         list: ListState::default().with_selected(Some(0)),
