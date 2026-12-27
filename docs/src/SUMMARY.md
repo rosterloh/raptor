@@ -31,6 +31,7 @@
 - [CLI & TUI (raptorctl)](./guides/cli.md)
 - [Using raptor with Zephyr](./guides/zephyr.md)
 - [Using raptor with SWUpdate](./guides/swupdate.md)
+- [Using raptorctl from Yocto](./guides/yocto.md)
 - [Running as a systemd Service](./guides/systemd.md)
 - [Running with Docker Compose](./guides/docker.md)
 - [Web Console](./guides/web-console.md)
