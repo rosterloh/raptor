@@ -147,7 +147,7 @@ on. The lists work with it off too, so earlier reports stay readable.
     "uptimeMs": 81234,
     "time": 1700000000000,              // the device's clock
     "softwareVersion": "1.4.0",         // as the device states it
-    "distributionSetId": 7,             // installed when the report arrived
+    "distributionSetId": 7,             // the set it counts against, see below
     "buildIds": ["9f3a..."],
     "attachmentType": "coredump",       // or "stacktrace"
     "attachmentSize": 482133,
@@ -169,14 +169,14 @@ on. The lists work with it off too, so earlier reports stay readable.
 
 Fields the device left out (`signal`, `uptimeMs`, `softwareVersion`, the log)
 are omitted, and so is `distributionSetId` when nothing was installed or the set
-has since been deleted. `crashGroupId` is missing until the report is grouped,
-normally at once. A reboot has `id`, `reason`, `bootId`, `time` and
-`createdAt`.
+has since been deleted. It is the installed set, or the one being installed if
+[`softwareVersion` says so](ddi-api.md#which-set-a-report-counts-against). `crashGroupId` is missing until the report is grouped,
+normally at once. A reboot has `id`, `reason`, `bootId`, `time`,
+`createdAt` and, if the device sent it, `softwareVersion`.
 
 Both lists are newest first unless `sort` says otherwise. `q` and `sort` take
-`id`, `bootId`, `time` and `createdAt`; crashes add `program`, `signal`,
-`softwareVersion`, `distributionSetId` and `attachmentType`, and reboots add
-`reason`.
+`id`, `bootId`, `time`, `softwareVersion` and `createdAt`; crashes add `program`,
+`signal`, `distributionSetId` and `attachmentType`, and reboots add `reason`.
 
 A core is `application/gzip` named `crash-{id}.core.gz`, a stacktrace
 `application/json`. Both downloads need the `admin` role, since a core can

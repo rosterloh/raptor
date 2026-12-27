@@ -779,6 +779,10 @@ fn diagnostics_shapes() {
     round_trip::<RebootReportRest>(json!({
         "id": 1, "reason": "hardware_watchdog", "bootId": "b1", "time": 5, "createdAt": 6
     }));
+    round_trip::<RebootReportRest>(json!({
+        "id": 1, "reason": "power_on", "bootId": "b1", "time": 5, "softwareVersion": "1.4.0",
+        "createdAt": 6
+    }));
     round_trip::<CrashGroupRest>(json!({
         "id": 2, "title": "app: SIGSEGV in app+0x40", "program": "app", "signal": 11,
         "count": 9, "affectedTargets": 3, "firstSeen": 5, "lastSeen": 6,

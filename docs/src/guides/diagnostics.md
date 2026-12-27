@@ -149,14 +149,35 @@ status=$(cat /sys/class/watchdog/watchdog0/bootstatus 2>/dev/null || echo 0)
 # systemd-pstore moves records to /var/lib/systemd/pstore; look there if it runs.
 [ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ] && reason=kernel_panic
 
+version=$(. /etc/os-release && echo "${VERSION_ID:-unknown}")
+body="{\"reason\": \"$reason\", \"boot_id\": \"$(cat /proc/sys/kernel/random/boot_id)\",
+ \"time\": $(date +%s)000, \"software_version\": \"$version\",
+ \"report_id\": \"$(cat /proc/sys/kernel/random/uuid)\"}"
+
 curl --silent --show-error --fail --retry 5 \
   -H @/etc/raptor-diag/header \
-  -d "{\"reason\": \"$reason\", \"boot_id\": \"$(cat /proc/sys/kernel/random/boot_id)\", \"time\": $(date +%s)000}" \
+  -d "$body" \
   "$(cat /etc/raptor-diag/url)/reboots"
 ```
 
+`--retry` sends the same `report_id` each time, so a reboot whose answer got lost
+is not counted twice.
+
 The [reason names](../reference/ddi-api.md#reboot-reasons) are fixed; a name
 raptor doesn't know is answered `400`.
+
+## Retry safely
+
+A script or agent that keeps reports until raptor has them should:
+
+- give each report a `report_id` (a UUID) when it is created, and keep it with
+  the report. A repeat gets the first report's answer and is not counted again;
+- put the `manifest` part first;
+- on a `429` with `Retry-After`, wait that many seconds. On a `429` without it,
+  drop the report: it is too large and always will be.
+
+Details are in the
+[DDI reference](../reference/ddi-api.md#sending-a-report-again).
 
 ## Look at a crash
 
@@ -172,10 +193,10 @@ gdb /path/to/unstripped/app crash.core
 
 Or download it from the **Crashes** tab of the target in the console. Use the
 binary from the release the crash came from. `distributionSetId` is the
-set raptor had recorded as installed when the report arrived. A device that
-crashes after booting a new image but before
-[reporting success](./reporting-success.md) is still filed under the old set,
-so check `softwareVersion`, which the device states itself.
+set the crash counts against. A device that crashes after booting a new image but
+before [reporting success](./reporting-success.md) is filed under the new set if it
+sends a `software_version` equal to that set's `version`. Without one, or if it
+matches neither set, the crash goes to the set raptor has recorded as installed.
 
 ## Crash groups
 
@@ -218,6 +239,9 @@ when they contact it.
   `software_watchdog`, `kernel_panic`, `assertion`, `cpu_fault`, `memory_fault`,
   `clock_fault` or `security_fault` does the same. Those are counted separately,
   as abnormal reboots.
+- A crash or fault reboot on a set that is [not reported installed
+  yet](../reference/ddi-api.md#which-set-a-report-counts-against) is counted for that
+  set and leaves the hours of the installed one alone.
 - Counting starts when a device first contacts raptor on the set, with
   `[diagnostics]` enabled, and never looks back: raptor keeps no record of
   earlier polls. `since` says when. Until there is uptime, there is no
@@ -231,7 +255,8 @@ Where the estimate is off:
 | a long install without polls, or a device polling slower than it was told | uptime missed |
 | a device going offline | up to one interval missed |
 | a crash report sent late | counts against the hour it arrives in |
-| a new image that crashes before it [reports success](./reporting-success.md) | counts against the old set |
-| a reboot report sent twice | counted twice as an abnormal reboot |
+| a new image that crashes before it [reports success](./reporting-success.md) | counted for the new set only if the report names its version, otherwise for the old one |
+| that image reports success later in the same clock hour | its uptime in the rest of that hour counts as crash-free; the crash count is right |
+| a report sent twice without a `report_id` | counted twice |
 
 Deleting a target takes its hours and crashes out of its sets' health.

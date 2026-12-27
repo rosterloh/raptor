@@ -263,6 +263,7 @@ pub fn reboot_report_rest(
         reason: r.reason.clone(),
         boot_id: r.boot_id.clone(),
         time: r.occurred_at,
+        software_version: r.software_version.clone(),
         created_at: r.created_at,
     }
 }

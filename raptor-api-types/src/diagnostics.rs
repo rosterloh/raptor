@@ -26,7 +26,8 @@ pub struct CrashReportRest {
     /// The version the device reported, whatever set is installed.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub software_version: Option<String>,
-    /// The target's installed set when the report arrived.
+    /// The set the crash counts against: of the installed and the pending set,
+    /// the one with that version, otherwise the installed one.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub distribution_set_id: Option<i64>,
     #[serde(default)]
@@ -60,6 +61,9 @@ pub struct RebootReportRest {
     pub boot_id: String,
     /// Reboot time on the device's clock, epoch millis.
     pub time: i64,
+    /// The version the device reported.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub software_version: Option<String>,
     /// When raptor received the report, epoch millis.
     pub created_at: i64,
 }
@@ -81,7 +85,7 @@ pub struct CrashGroupRest {
     /// First and last report, by raptor's clock, epoch millis.
     pub first_seen: i64,
     pub last_seen: i64,
-    /// Sets that were installed when it happened, without deleted ones.
+    /// Sets it counts against, without deleted ones.
     #[serde(default)]
     pub distribution_sets: Vec<DsRef>,
     #[serde(rename = "_links", default)]
