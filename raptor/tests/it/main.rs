@@ -9,6 +9,7 @@ mod ddi_auth;
 mod ddi_confirmation;
 mod ddi_deployment;
 mod ddi_diagnostics;
+mod ddi_diagnostics_retry;
 mod ddi_download;
 mod ddi_feedback;
 mod ddi_polling;

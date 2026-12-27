@@ -8,9 +8,12 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
     pub target_id: i64,
+    /// The device's own id for this report, a lowercase UUID; unique per target.
+    pub report_id: Option<String>,
     /// One of `domain::diagnostics::REBOOT_REASONS`.
     pub reason: String,
     pub boot_id: String,
+    pub software_version: Option<String>,
     /// The device's own time, epoch millis.
     pub occurred_at: i64,
     /// When raptor received the report.

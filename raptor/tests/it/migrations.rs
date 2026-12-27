@@ -3,6 +3,7 @@ use raptor::entity::{distribution_set_type, software_module_type, target};
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database, EntityTrait};
 
 const AUTO_ASSIGNMENT: &str = "m20261215_000001_auto_assignment";
+const REPORT_ID: &str = "m20261227_000001_report_id";
 
 /// How many migrations run before the one called `name`.
 fn before(name: &str) -> u32 {
@@ -211,4 +212,39 @@ async fn auto_assignment_migration_down_restores_filter_columns() {
         .collect();
     assert_eq!(got, [(Some(7), Some("soft".into())), (None, None)]);
     Migrator::up(&db, None).await.unwrap();
+}
+
+/// Reports from before the migration have no id, and any number of them fit
+/// under the unique index.
+#[tokio::test]
+async fn report_id_migration_keeps_existing_reports() {
+    use sea_orm::{ConnectionTrait, PaginatorTrait};
+
+    let db = crate::common::fresh_db().await;
+    Migrator::up(&db, Some(before(REPORT_ID))).await.unwrap();
+    let crash = "INSERT INTO crash_report (target_id, boot_id, occurred_at, program, build_ids, \
+                 attachment_type, attachment_sha256, attachment_size, created_at) \
+                 VALUES (1, 'b', 5, 'app', '[]', 'coredump', 'aa', 1, 0)";
+    let reboot = "INSERT INTO reboot_report (target_id, reason, boot_id, occurred_at, created_at) \
+                  VALUES (1, 'unknown', 'b', 5, 0)";
+    let target = "INSERT INTO target (id, controller_id, name, security_token, update_status, \
+                  created_at, updated_at) VALUES (1, 'dev-1', 'dev-1', 't', 'registered', 0, 0)";
+    for sql in [target, crash, crash, reboot, reboot] {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    Migrator::up(&db, None).await.unwrap();
+    db.execute_unprepared(crash).await.unwrap();
+
+    for table in ["crash_report", "reboot_report"] {
+        let set = |id: i64| format!("UPDATE {table} SET report_id = 'x' WHERE id = {id}");
+        db.execute_unprepared(&set(1)).await.unwrap();
+        let e = db.execute_unprepared(&set(2)).await.unwrap_err();
+        assert!(e.to_string().to_lowercase().contains("unique"), "{e}");
+    }
+
+    let undo = Migrator::migrations().len() as u32 - before(REPORT_ID);
+    Migrator::down(&db, Some(undo)).await.unwrap();
+    Migrator::up(&db, None).await.unwrap();
+    let crashes = raptor::entity::crash_report::Entity::find();
+    assert_eq!(crashes.count(&db).await.unwrap(), 3);
 }

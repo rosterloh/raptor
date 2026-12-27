@@ -242,7 +242,7 @@ and are handled in `raptor/src/api/diag.rs`. See
 | Method | Path (under `/{tenant}/diag/v1/{cid}`) | Body |
 |---|---|---|
 | `POST` | `/crashes` | `multipart/form-data`, see below |
-| `POST` | `/reboots` | JSON `{"reason", "boot_id", "time"}` |
+| `POST` | `/reboots` | JSON, see [below](#reboot-body) |
 
 Both answer `201` with `{"id": 17}`.
 
@@ -251,7 +251,24 @@ Both answer `201` with `{"id": 17}`.
 | `400` | malformed report; nothing is stored |
 | `401` | bad or missing credentials |
 | `404` | diagnostics is off, or the target does not exist (a report never registers one) |
-| `429` | the target's hourly crash limit is reached, or a part is too large; nothing is stored. Drop the report or retry an hour later |
+| `429` | the target's hourly crash limit is reached, or a part is too large; nothing is stored. With `Retry-After` it is the hourly limit: send the report again after that many seconds. Without it a part is too large and never will fit: drop the report |
+
+### Sending a report again
+
+A device that got no answer can't tell whether its report arrived. Give each
+report its own `report_id`, a UUID such as
+`123e4567-e89b-42d3-a456-426614174000`, and send the same one with every retry.
+If raptor already has a report of that kind with that id from the target, it
+answers `201` with the first report's `id`, stores nothing and counts nothing.
+
+- Without a `report_id` every request is a new report.
+- **Send the `manifest` part first.** A repeat is then recognised even while the
+  target is at its hourly limit, and its attachment is not stored again. Sent
+  later, a repeat at the limit gets the `429`.
+- raptor knows an id for as long as it keeps the report, so not past
+  [`retention_days` or `max_total_bytes`](configuration.md#diagnostics--crash-and-reboot-reports).
+- An id used again for a different report still gets the first one's answer, and
+  the new report is lost. raptor logs a warning with both ids.
 
 ### Crash parts
 
@@ -262,7 +279,7 @@ Both answer `201` with `{"id": 17}`.
 | `stacktrace` | | a JSON object; its first byte must be `{` |
 | `log` | no | the last log lines, any format, at most 1 MiB |
 
-Parts may come in any order. `coredump` and `stacktrace` are limited by
+Parts may come in any order, but [`manifest` is best first](#sending-a-report-again). `coredump` and `stacktrace` are limited by
 `max_attachment_size`. raptor checks how they start but not the rest; a
 stacktrace with [frames](#stacktrace-frames) is also grouped by them.
 
@@ -273,8 +290,9 @@ stacktrace with [frames](#stacktrace-frames) is also grouped by them.
 | `program` | string | yes | what crashed, usually the path; at most 256 characters |
 | `uptime_ms` | integer | no | system uptime at the crash |
 | `signal` | integer | no | signal number |
-| `software_version` | string | no | what the device says it runs, at most 128 characters |
+| `software_version` | string | no | what the device was running, at most 128 characters; [decides which set](#which-set-a-report-counts-against) the crash counts against |
 | `build_ids` | string list | no | GNU build-ids of the program and its libraries, in hex; at most 512 |
+| `report_id` | string | no | UUID, makes the report [safe to send again](#sending-a-report-again) |
 
 Other manifest keys are ignored.
 
@@ -305,6 +323,25 @@ strings, since many JSON tools round large integers. A frame outside every modul
 still counts, without its address. A stacktrace in any other shape is accepted
 and grouped by program and signal.
 
+### Reboot body
+
+| Key | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes | one of the [reasons](#reboot-reasons) |
+| `boot_id` | string | yes | identifies the boot, at most 64 characters |
+| `time` | integer | yes | epoch milliseconds |
+| `software_version` | string | no | what the device was running, as for a crash |
+| `report_id` | string | no | as for a crash |
+
+Other keys are ignored.
+
+### Which set a report counts against
+
+If `software_version` equals the `version` of the target's installed set, or of
+the set in its open action, the report counts against that set; the installed one
+if both match. Otherwise, and without a `software_version`, it counts against the
+installed set. Surrounding whitespace is ignored.
+
 ### Reboot reasons
 
 `unknown`, `power_on`, `user_shutdown`, `user_reset`, `software_reset`,
@@ -314,4 +351,5 @@ and grouped by program and signal.
 `cpu_fault`, `memory_fault`, `clock_fault`, `security_fault`,
 `over_temperature`.
 
-Reboots are not rate limited or de-duplicated: a retried report is stored again.
+Reboots are not rate limited. A retry without a [`report_id`](#sending-a-report-again)
+is stored again.

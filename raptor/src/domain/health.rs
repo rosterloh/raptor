@@ -45,10 +45,11 @@ pub const ABNORMAL_REBOOTS: [&str; 8] = [
 pub enum Contact {
     /// It is up. A poll also carries the interval it was just told.
     Alive(Option<Duration>),
-    Crash,
-    Reboot {
-        abnormal: bool,
-    },
+    /// It crashed while running the set `on`, which may be one it has not
+    /// reported installed yet.
+    Crash { on: Option<i64> },
+    /// It rebooted, for a fault of the set `on` if `abnormal`.
+    Reboot { abnormal: bool, on: Option<i64> },
 }
 
 /// Uptime to add to a set, and how much of it is not crash-free.
@@ -198,17 +199,21 @@ async fn try_track(
         clock.hour_crashed = false;
     }
     let mut event = ds_health::ActiveModel::default();
-    let crashed = match what {
-        Contact::Crash => {
+    let failed = match what {
+        Contact::Crash { on } => {
             event.crashes = Set(1);
-            clock.crash()
+            on
         }
-        Contact::Reboot { abnormal: true } => {
+        Contact::Reboot { abnormal: true, on } => {
             event.abnormal_reboots = Set(1);
-            clock.crash()
+            on
         }
-        _ => 0,
+        _ => None,
     };
+    // The clock is the installed set's; a failure of another set only counts.
+    if failed.is_some() && failed == ds_id {
+        event.crashed_ms = Set(clock.crash());
+    }
     if let Some(told) = told {
         clock.max_gap = told;
     }
@@ -245,12 +250,10 @@ async fn try_track(
         };
         add_health(&txn, ds, target_id, now, row).await?;
     }
-    let counted = !matches!(
-        what,
-        Contact::Alive(_) | Contact::Reboot { abnormal: false }
-    );
-    if let Some(ds) = ds_id.filter(|_| counted || tracked != ds_id) {
-        event.crashed_ms = Set(crashed);
+    if let Some(ds) = ds_id.filter(|_| tracked != ds_id) {
+        add_health(&txn, ds, target_id, now, Default::default()).await?;
+    }
+    if let Some(ds) = failed {
         add_health(&txn, ds, target_id, now, event).await?;
     }
     txn.commit().await?;

@@ -2,14 +2,18 @@
 //! reports, the hourly crash limit, and the sweep that expires both. Grouping
 //! is in [`super::crash_group`], uptime in [`super::health`].
 //!
+//! A device may give a report an id and send it again until it gets an answer:
+//! a repeat is answered from the first report and changes nothing (#266).
+//!
 //! Limits and retention go by when raptor received a report (`created_at`),
 //! never by the device's own clock, which may say 1970.
 
 use crate::domain::artifact::gc_blob;
+use crate::domain::deployment::active_action;
 use crate::domain::health::{ABNORMAL_REBOOTS, Contact, contact};
 use crate::domain::quota::assert_quota;
 use crate::domain::{crash_group, health};
-use crate::entity::{crash_report, reboot_report, target};
+use crate::entity::{crash_report, distribution_set, reboot_report, target};
 use crate::error::AppError;
 use crate::state::AppState;
 use crate::storage::StoredArtifact;
@@ -17,9 +21,9 @@ use crate::util::now_ms;
 use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect,
+    QueryFilter, QueryOrder, QuerySelect, SqlErr,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 pub const COREDUMP: &str = "coredump";
 pub const STACKTRACE: &str = "stacktrace";
@@ -77,6 +81,8 @@ pub struct CrashManifest {
     pub software_version: Option<String>,
     #[serde(default)]
     pub build_ids: Vec<String>,
+    #[serde(default, deserialize_with = "report_id")]
+    pub report_id: Option<String>,
 }
 
 impl CrashManifest {
@@ -103,6 +109,12 @@ impl CrashManifest {
         }
         Ok(())
     }
+
+    /// As stored: a JSON array of lowercase hex.
+    fn build_ids_json(&self) -> String {
+        let ids: Vec<String> = self.build_ids.iter().map(|b| b.to_lowercase()).collect();
+        serde_json::json!(ids).to_string()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,11 +123,17 @@ pub struct RebootBody {
     pub boot_id: String,
     /// Epoch millis on the device's clock.
     pub time: i64,
+    pub software_version: Option<String>,
+    #[serde(default, deserialize_with = "report_id")]
+    pub report_id: Option<String>,
 }
 
 impl RebootBody {
     pub fn validate(&self) -> Result<(), AppError> {
         check_text("boot_id", &self.boot_id, BOOT_ID_MAX)?;
+        if let Some(v) = &self.software_version {
+            check_text("software_version", v, VERSION_MAX)?;
+        }
         if !REBOOT_REASONS.contains(&self.reason.as_str()) {
             return Err(AppError::BadRequest(format!(
                 "unknown reboot reason {:.40?}; expected one of {}",
@@ -125,6 +143,24 @@ impl RebootBody {
         }
         Ok(())
     }
+}
+
+/// A hyphenated UUID, lowercased so that its case doesn't matter.
+fn report_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let Some(id) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    let uuid = id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    if !uuid {
+        return Err(serde::de::Error::custom(
+            "report_id must be a UUID such as 123e4567-e89b-42d3-a456-426614174000",
+        ));
+    }
+    Ok(Some(id.to_ascii_lowercase()))
 }
 
 /// Control characters are refused because Postgres can't store a NUL.
@@ -137,28 +173,128 @@ fn check_text(what: &str, v: &str, max: usize) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Rejects the report that would take the target past its hourly limit.
+/// Rejects the report that would take the target past its hourly limit, with
+/// `RateLimited` saying when there is room again.
 pub async fn assert_crash_quota(st: &AppState, t: &target::Model) -> Result<(), AppError> {
     let limit = st.cfg.diagnostics.max_crashes_per_hour;
     if limit == 0 {
         return Ok(());
     }
+    let now = now_ms();
     let recent = crash_report::Entity::find()
         .filter(crash_report::Column::TargetId.eq(t.id))
-        .filter(crash_report::Column::CreatedAt.gt(now_ms() - HOUR_MS))
-        .count(&st.db)
-        .await?;
-    assert_quota(
-        recent,
+        .filter(crash_report::Column::CreatedAt.gt(now - HOUR_MS));
+    let message = match assert_quota(
+        recent.clone().count(&st.db).await?,
         1,
         limit,
         "hourly crash report",
         &format!("target {}", t.controller_id),
-    )
+    ) {
+        Err(AppError::QuotaExceeded(message)) => message,
+        other => return other,
+    };
+    // There is room once fewer than `limit` are left, so when the `limit`th
+    // newest is an hour old.
+    let blocking = recent
+        .order_by_desc(crash_report::Column::CreatedAt)
+        .offset(u64::from(limit) - 1)
+        .limit(1)
+        .one(&st.db)
+        .await?;
+    let wait_ms = blocking.map_or(0, |r| r.created_at + HOUR_MS - now);
+    Err(AppError::RateLimited {
+        message,
+        retry_after_secs: Ord::max(wait_ms, 1).unsigned_abs().div_ceil(1000),
+    })
 }
 
-/// Records a crash whose blobs are already in the store. The caller removes
-/// those blobs if this fails.
+/// The target's installed set, and the one it was running when it made a report
+/// naming `version`. That is the installed set unless only the set of its open
+/// action has that version: the device booted it but has not reported success.
+async fn running_set(
+    st: &AppState,
+    target_id: i64,
+    version: Option<&str>,
+) -> Result<(Option<i64>, Option<i64>), AppError> {
+    let pending = match version {
+        Some(_) => active_action(&st.db, target_id).await?.map(|a| a.ds_id),
+        None => None,
+    };
+    // Read again, after the action: an upload can take minutes, and the device
+    // may have reported success meanwhile.
+    let installed = target::Entity::find_by_id(target_id)
+        .one(&st.db)
+        .await?
+        .and_then(|t| t.installed_ds_id);
+    let (Some(version), Some(pending)) = (version, pending) else {
+        return Ok((installed, installed));
+    };
+    let candidates = [installed, Some(pending)];
+    let sets = distribution_set::Entity::find()
+        .filter(distribution_set::Column::Id.is_in(candidates.into_iter().flatten()))
+        .all(&st.db)
+        .await?;
+    let named = |id: &i64| {
+        sets.iter()
+            .any(|ds| ds.id == *id && ds.version.trim() == version.trim())
+    };
+    let running = candidates.into_iter().flatten().find(named).or(installed);
+    Ok((installed, running))
+}
+
+/// The report this target already sent under this id.
+pub async fn first_crash(
+    st: &AppState,
+    target_id: i64,
+    report_id: Option<&str>,
+) -> Result<Option<crash_report::Model>, AppError> {
+    let Some(id) = report_id else {
+        return Ok(None);
+    };
+    Ok(crash_report::Entity::find()
+        .filter(crash_report::Column::TargetId.eq(target_id))
+        .filter(crash_report::Column::ReportId.eq(id))
+        .one(&st.db)
+        .await?)
+}
+
+/// Logs that a crash was answered from `first`. `attachment` is the type and
+/// sha256 of what came this time.
+pub fn log_repeated_crash(
+    t: &target::Model,
+    first: &crash_report::Model,
+    m: &CrashManifest,
+    attachment: Option<(&str, &str)>,
+    log_sha256: Option<&str>,
+) {
+    let same = first.boot_id == m.boot_id
+        && first.occurred_at == m.time
+        && first.program == m.program
+        && first.uptime_ms == m.uptime_ms
+        && first.signal == m.signal
+        && first.software_version == m.software_version
+        && first.build_ids == m.build_ids_json()
+        && attachment == Some((&first.attachment_type, &first.attachment_sha256))
+        && first.log_sha256.as_deref() == log_sha256;
+    log_repeat("crash", t, first.id, first.report_id.as_deref(), same);
+}
+
+fn log_repeat(kind: &str, t: &target::Model, id: i64, report_id: Option<&str>, same: bool) {
+    let controller_id = &t.controller_id;
+    if same {
+        tracing::info!(%controller_id, kind, id, report_id, "report repeated");
+    } else {
+        tracing::warn!(
+            %controller_id, kind, id, report_id,
+            "report_id used again for a different report, which was dropped"
+        );
+    }
+}
+
+/// Records a crash whose blobs are already in the store, or returns the first
+/// report if this is a repeat. The caller has a claim on the blobs until then,
+/// which removes them if no row came to use them.
 pub async fn record_crash(
     st: &AppState,
     t: &target::Model,
@@ -167,19 +303,32 @@ pub async fn record_crash(
     attachment: &StoredArtifact,
     log: Option<&StoredArtifact>,
 ) -> Result<crash_report::Model, AppError> {
+    let repeat = async |e: AppError| match first_crash(st, t.id, m.report_id.as_deref()).await? {
+        Some(first) => {
+            let sent = Some((attachment_type, attachment.sha256.as_str()));
+            log_repeated_crash(t, &first, &m, sent, log.map(|l| l.sha256.as_str()));
+            Ok(first)
+        }
+        None => Err(e),
+    };
     // Again, now the upload is done: parallel ones all passed the first check.
-    assert_crash_quota(st, t).await?;
-    let build_ids: Vec<String> = m.build_ids.iter().map(|b| b.to_lowercase()).collect();
-    let r = crash_report::ActiveModel {
+    match assert_crash_quota(st, t).await {
+        // The last place may have gone to another upload of this very report.
+        Err(e @ AppError::RateLimited { .. }) => return repeat(e).await,
+        other => other?,
+    }
+    let (installed, running) = running_set(st, t.id, m.software_version.as_deref()).await?;
+    let inserted = crash_report::ActiveModel {
         target_id: Set(t.id),
-        ds_id: Set(t.installed_ds_id),
-        boot_id: Set(m.boot_id),
+        report_id: Set(m.report_id.clone()),
+        ds_id: Set(running),
+        boot_id: Set(m.boot_id.clone()),
         uptime_ms: Set(m.uptime_ms),
         occurred_at: Set(m.time),
         signal: Set(m.signal),
-        program: Set(m.program),
-        software_version: Set(m.software_version),
-        build_ids: Set(serde_json::json!(build_ids).to_string()),
+        program: Set(m.program.clone()),
+        software_version: Set(m.software_version.clone()),
+        build_ids: Set(m.build_ids_json()),
         attachment_type: Set(attachment_type.into()),
         attachment_sha256: Set(attachment.sha256.clone()),
         attachment_size: Set(attachment.size),
@@ -189,7 +338,11 @@ pub async fn record_crash(
         ..Default::default()
     }
     .insert(&st.db)
-    .await?;
+    .await;
+    let r = match inserted {
+        Err(e) if is_duplicate(&e) => return repeat(e.into()).await,
+        other => other?,
+    };
     tracing::info!(
         controller_id = %t.controller_id,
         crash_id = r.id,
@@ -202,32 +355,61 @@ pub async fn record_crash(
     if let Err(e) = crash_group::group_report(st, &r).await {
         tracing::warn!(error = ?e, crash_id = r.id, "crash not grouped");
     }
-    contact(st, t.id, t.installed_ds_id, Contact::Crash).await;
+    contact(st, t.id, installed, Contact::Crash { on: running }).await;
     Ok(r)
 }
 
+fn is_duplicate(e: &sea_orm::DbErr) -> bool {
+    matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
+}
+
+/// Records a reboot, or returns the first report if this is a repeat.
 pub async fn record_reboot(
     st: &AppState,
     t: &target::Model,
     b: RebootBody,
 ) -> Result<reboot_report::Model, AppError> {
-    let r = reboot_report::ActiveModel {
+    let (installed, running) = running_set(st, t.id, b.software_version.as_deref()).await?;
+    let inserted = reboot_report::ActiveModel {
         target_id: Set(t.id),
-        reason: Set(b.reason),
-        boot_id: Set(b.boot_id),
+        report_id: Set(b.report_id.clone()),
+        reason: Set(b.reason.clone()),
+        boot_id: Set(b.boot_id.clone()),
+        software_version: Set(b.software_version.clone()),
         occurred_at: Set(b.time),
         created_at: Set(now_ms()),
         ..Default::default()
     }
     .insert(&st.db)
-    .await?;
+    .await;
+    let r = match inserted {
+        Err(e) if is_duplicate(&e) => {
+            let first = reboot_report::Entity::find()
+                .filter(reboot_report::Column::TargetId.eq(t.id))
+                .filter(reboot_report::Column::ReportId.eq(b.report_id))
+                .one(&st.db)
+                .await?
+                .ok_or(e)?;
+            let same = first.reason == b.reason
+                && first.boot_id == b.boot_id
+                && first.occurred_at == b.time
+                && first.software_version == b.software_version;
+            log_repeat("reboot", t, first.id, first.report_id.as_deref(), same);
+            return Ok(first);
+        }
+        other => other?,
+    };
     tracing::info!(
         controller_id = %t.controller_id,
         reason = %r.reason,
         "reboot reported"
     );
     let abnormal = ABNORMAL_REBOOTS.contains(&r.reason.as_str());
-    contact(st, t.id, t.installed_ds_id, Contact::Reboot { abnormal }).await;
+    let what = Contact::Reboot {
+        abnormal,
+        on: running,
+    };
+    contact(st, t.id, installed, what).await;
     Ok(r)
 }
 

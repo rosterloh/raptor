@@ -55,6 +55,7 @@ fn reboot_column(f: &str) -> Option<reboot_report::Column> {
         "reason" => C::Reason,
         "bootId" => C::BootId,
         "time" => C::OccurredAt,
+        "softwareVersion" => C::SoftwareVersion,
         "createdAt" => C::CreatedAt,
         _ => return None,
     })

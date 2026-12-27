@@ -28,7 +28,7 @@ contract.
 | `404 Not Found` | unknown entity | target / module / action doesn't exist |
 | `409 Conflict` | duplicate key | module name+version+type, duplicate filter name |
 | `410 Gone` | feedback for a non-active action | device reports on a finished/canceled action |
-| `429 Too Many Requests` | a configured cap would be exceeded | a [`[quota]`](configuration.md#quota--per-entity-growth-caps) or [`[diagnostics]`](configuration.md#diagnostics--crash-and-reboot-reports) limit |
+| `429 Too Many Requests` | a configured cap would be exceeded | a [`[quota]`](configuration.md#quota--per-entity-growth-caps) or [`[diagnostics]`](configuration.md#diagnostics--crash-and-reboot-reports) limit; only the hourly crash limit adds `Retry-After` |
 
 ## Notable `errorCode` strings
 

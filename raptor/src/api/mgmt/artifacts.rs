@@ -131,6 +131,8 @@ pub async fn upload(
             .await?;
         // Before commit, so a rejected file never reaches the store.
         keys.check(&sp).await?;
+        // Held until the row below exists; the store is shared with crash reports.
+        let _claim = crate::domain::artifact::BlobClaim::new(&st, &sp.meta.sha256).await;
         let meta = st.store.commit(sp).await?;
         let a = artifact::ActiveModel {
             module_id: Set(module_id),

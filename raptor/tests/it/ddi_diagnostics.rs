@@ -288,7 +288,10 @@ async fn recording_rechecks_the_hourly_limit() {
     let manifest = serde_json::from_slice(MANIFEST).unwrap();
     let r =
         raptor::domain::diagnostics::record_crash(&st, &t, manifest, "coredump", &late, None).await;
-    assert!(matches!(r, Err(raptor::error::AppError::QuotaExceeded(_))));
+    assert!(matches!(
+        r,
+        Err(raptor::error::AppError::RateLimited { .. })
+    ));
 }
 
 #[tokio::test]

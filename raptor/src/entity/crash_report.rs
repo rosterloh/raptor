@@ -9,8 +9,10 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
     pub target_id: i64,
-    /// The target's installed set when the report arrived; cleared when that
-    /// set is deleted.
+    /// The device's own id for this report, a lowercase UUID; unique per target.
+    pub report_id: Option<String>,
+    /// The set it counts against, see `domain::diagnostics::running_set`;
+    /// cleared when that set is deleted.
     pub ds_id: Option<i64>,
     pub boot_id: String,
     pub uptime_ms: Option<i64>,

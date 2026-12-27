@@ -3,7 +3,7 @@
 //! `errorCode` string — clients mostly branch on the status code).
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use raptor_api_types::ErrorBody;
 
@@ -21,6 +21,11 @@ pub enum AppError {
     /// A configured `[quota]` limit would be exceeded. hawkBit answers these
     /// with 429, not 403 — see the `IntoResponse` arm.
     QuotaExceeded(String),
+    /// Like `QuotaExceeded`, but room comes back by itself: adds `Retry-After`.
+    RateLimited {
+        message: String,
+        retry_after_secs: u64,
+    },
     /// A dependency other than the database is down (the OIDC provider).
     Unavailable(String),
     Db(sea_orm::DbErr),
@@ -104,6 +109,15 @@ impl IntoResponse for AppError {
                 "hawkbit.server.error.quota.tooManyEntries",
                 m,
             ),
+            AppError::RateLimited {
+                message,
+                retry_after_secs,
+            } => {
+                let mut resp = AppError::QuotaExceeded(message).into_response();
+                resp.headers_mut()
+                    .insert(header::RETRY_AFTER, retry_after_secs.into());
+                return resp;
+            }
             AppError::Unavailable(m) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "java.lang.RuntimeException",
