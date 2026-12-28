@@ -2591,9 +2591,9 @@ dependencies = [
 
 [[package]]
 name = "hawkbit"
-version = "0.7.2"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35ecc269bff9df1f8d4ac9ecf3079e31e176dd5480c065c8c2731847c1f34018"
+checksum = "fb65f97114f82a5954d41e081cd2f7972f4351096de1559f386f2c1ddca8fb8e"
 dependencies = [
  "bytes",
  "cfg-if",
@@ -2601,7 +2601,6 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
- "strum 0.27.2",
  "thiserror 2.0.19",
  "tokio",
  "url",
