@@ -723,16 +723,10 @@ async fn hawkbit_client_cycle_with_subscriber() {
         .error_for_status()
         .unwrap();
 
-    let client = Client::new(
-        &base,
-        "DEFAULT",
-        "sub-dev",
-        ClientAuthorization::TargetToken("sub-token".into()),
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    let client = Client::builder(&base, "DEFAULT", "sub-dev")
+        .authorization(ClientAuthorization::TargetToken("sub-token".into()))
+        .build()
+        .unwrap();
     let update = client
         .poll()
         .await
@@ -745,7 +739,12 @@ async fn hawkbit_client_cycle_with_subscriber() {
     let dir = tempfile::tempdir().unwrap();
     assert!(!update.download(dir.path()).await.unwrap().is_empty());
     update
-        .send_feedback(Execution::Closed, Finished::Success, vec!["installed"])
+        .send_feedback(
+            Execution::Closed,
+            Finished::Success,
+            None,
+            vec!["installed"],
+        )
         .await
         .unwrap();
 

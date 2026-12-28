@@ -12,7 +12,10 @@ async fn full_update_cycle_with_hawkbit_client() {
 
     // device: no update pending yet
     let auth_method = ClientAuthorization::TargetToken("e2e-token".into());
-    let client = Client::new(&base, "DEFAULT", "e2e-dev", auth_method, None, None, None).unwrap();
+    let client = Client::builder(&base, "DEFAULT", "e2e-dev")
+        .authorization(auth_method)
+        .build()
+        .unwrap();
     let reply = client.poll().await.unwrap();
     assert!(reply.update().is_none());
 
@@ -33,7 +36,12 @@ async fn full_update_cycle_with_hawkbit_client() {
     let artifacts = update.download(dir.path()).await.unwrap();
     assert!(!artifacts.is_empty());
     update
-        .send_feedback(Execution::Closed, Finished::Success, vec!["installed"])
+        .send_feedback(
+            Execution::Closed,
+            Finished::Success,
+            None,
+            vec!["installed"],
+        )
         .await
         .unwrap();
 
