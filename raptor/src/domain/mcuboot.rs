@@ -378,6 +378,8 @@ pub struct SigningKey {
 impl SigningKey {
     /// `Err` names why the PEM is not an accepted key.
     pub fn from_pem(pem: &str) -> Result<Self, String> {
+        // ed25519-dalek 3 implements the pkcs8 0.11 traits; the other key types use 0.10.
+        use ed25519_dalek::pkcs8::{DecodePublicKey as _, EncodePublicKey as _};
         use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
         use rsa::pkcs1::EncodeRsaPublicKey;
         use rsa::traits::PublicKeyParts;
