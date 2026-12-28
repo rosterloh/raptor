@@ -117,7 +117,7 @@ jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust
 # takes the streamed image hash (prehash), which ring has no API for.
 p256 = { version = "0.13", features = ["ecdsa", "pem"] }
 p384 = { version = "0.13", features = ["ecdsa", "pem"] }
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 rsa = { version = "0.9", features = ["sha2"] }
 
 [dev-dependencies]
