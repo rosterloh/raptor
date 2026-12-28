@@ -401,7 +401,7 @@ pub struct DiagnosticsConfig {
     pub enabled: bool,
     /// Crash reports stored per target in any hour; `429` beyond.
     pub max_crashes_per_hour: u32,
-    /// Largest core or stacktrace accepted, in bytes; `429` beyond.
+    /// Largest core or stacktrace accepted, in bytes each; `429` beyond.
     pub max_attachment_size: u64,
     /// Days a report is kept, from when raptor received it.
     pub retention_days: u32,

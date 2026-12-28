@@ -2,8 +2,8 @@
 //! retention, target deletion and set deletion do to them and their blobs.
 
 use crate::common::{
-    self, blob_exists, body_json, create_module, create_target, fake_core, multipart_upload,
-    post_crash, req, setup_diagnostics, status,
+    self, blob_exists, body_json, create_module, create_target, fake_core, multipart_parts,
+    multipart_upload, post_crash, req, setup_diagnostics, status,
 };
 
 use axum::Router;
@@ -43,6 +43,23 @@ async fn age_crash(st: &AppState, id: i64, days: i64) {
     .update(&st.db)
     .await
     .unwrap();
+}
+
+/// Posts a crash with both a core and a stacktrace; returns its id.
+async fn post_both(app: &Router, cid: &str, core: &[u8], trace: &[u8]) -> i64 {
+    let parts: [(&str, &[u8]); 3] = [
+        (
+            "manifest",
+            br#"{"boot_id": "b1", "time": 5, "program": "app"}"#,
+        ),
+        ("coredump", core),
+        ("stacktrace", trace),
+    ];
+    let uri = format!("/DEFAULT/diag/v1/{cid}/crashes");
+    let r = multipart_parts(&uri, None, &parts);
+    let resp = app.clone().oneshot(r).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    body_json(resp).await["id"].as_i64().unwrap()
 }
 
 async fn crash_ids(st: &AppState) -> Vec<i64> {
@@ -200,6 +217,85 @@ async fn downloads_attachment_and_log() {
     }
 }
 
+#[tokio::test]
+async fn a_core_and_its_stacktrace_download_separately() {
+    let (app, _) = setup_diagnostics(|_| {}).await;
+    create_target(&app, "dev-1").await;
+    let (core, trace) = (fake_core("pair"), br#"{"threads": []}"#);
+    let both = post_both(&app, "dev-1", &core, trace).await;
+    let uri = "/rest/v1/targets/dev-1/crashes";
+    let (_, v) = get(&app, uri).await;
+    let row = &v["content"][0];
+    assert_eq!(row["attachmentType"], "coredump");
+    assert_eq!(row["attachmentSize"], core.len());
+    assert_eq!(row["stacktraceSize"], trace.len());
+    assert_eq!(row["stacktraceSha256"].as_str().unwrap().len(), 64);
+    let me = format!("http://localhost:8080{uri}/{both}");
+    assert_eq!(
+        row["_links"],
+        json!({
+            "attachment": {"href": format!("{me}/attachment")},
+            "stacktrace": {"href": format!("{me}/stacktrace")}
+        })
+    );
+
+    // A stacktrace alone is the attachment, listed as it always was.
+    let manifest: &[u8] = br#"{"boot_id": "b1", "time": 5, "program": "app"}"#;
+    let parts = [("manifest", manifest), ("stacktrace", &trace[..])];
+    let r = multipart_parts("/DEFAULT/diag/v1/dev-1/crashes", None, &parts);
+    let resp = app.clone().oneshot(r).await.unwrap();
+    let alone = body_json(resp).await["id"].as_i64().unwrap();
+    let (_, v) = get(&app, uri).await;
+    let row = v["content"][0].as_object().unwrap();
+    assert_eq!(row["attachmentType"], "stacktrace");
+    assert!(!row.keys().any(|k| k.starts_with("stacktrace")), "{row:?}");
+    assert!(row["_links"].get("stacktrace").is_none());
+
+    let json = "application/json";
+    for (path, mime, name, want) in [
+        (
+            format!("{both}/attachment"),
+            "application/gzip",
+            format!("crash-{both}.core.gz"),
+            &core[..],
+        ),
+        (
+            format!("{both}/stacktrace"),
+            json,
+            format!("crash-{both}.json"),
+            trace,
+        ),
+        (
+            format!("{alone}/attachment"),
+            json,
+            format!("crash-{alone}.json"),
+            trace,
+        ),
+        (
+            format!("{alone}/stacktrace"),
+            json,
+            format!("crash-{alone}.json"),
+            trace,
+        ),
+    ] {
+        let r = req("GET", &format!("{uri}/{path}"), None);
+        let resp = app.clone().oneshot(r).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        let h = resp.headers();
+        assert_eq!(h[header::CONTENT_TYPE], mime, "{path}");
+        assert_eq!(h[header::CONTENT_LENGTH], want.len().to_string());
+        assert_eq!(
+            h[header::CONTENT_DISPOSITION],
+            format!("attachment; filename=\"{name}\"")
+        );
+        let body = http_body_util::BodyExt::collect(resp.into_body()).await;
+        assert_eq!(body.unwrap().to_bytes(), want, "{path}");
+    }
+    let core_only = post_crash(&app, "dev-1", "app", &core, None).await;
+    let (s, _) = get(&app, &format!("{uri}/{core_only}/stacktrace")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
 /// A core can hold the device's security token, which `read_only` may not see.
 #[tokio::test]
 async fn read_only_users_list_but_do_not_download() {
@@ -207,11 +303,14 @@ async fn read_only_users_list_but_do_not_download() {
     common::insert_user(&st, "viewer", "read_only", "local").await;
     create_target(&app, "dev-1").await;
     let id = post_crash(&app, "dev-1", "app", &fake_core("ro"), Some(b"log")).await;
+    let both = post_both(&app, "dev-1", &fake_core("ro2"), b"{}").await;
     for (path, want) in [
         ("crashes".into(), StatusCode::OK),
         ("reboots".into(), StatusCode::OK),
         (format!("crashes/{id}/attachment"), StatusCode::FORBIDDEN),
         (format!("crashes/{id}/log"), StatusCode::FORBIDDEN),
+        (format!("crashes/{id}/stacktrace"), StatusCode::FORBIDDEN),
+        (format!("crashes/{both}/stacktrace"), StatusCode::FORBIDDEN),
     ] {
         let uri = format!("/rest/v1/targets/dev-1/{path}");
         let r = common::req_as("viewer", "GET", &uri, None);
@@ -299,6 +398,39 @@ async fn sweep_drops_the_oldest_crashes_over_the_byte_cap() {
     assert!(!blob_exists(&st, log(2).as_bytes()).await);
     assert!(blob_exists(&st, &sized("1")).await);
     assert_eq!(run_sweep(&st).await.unwrap(), Swept::default());
+}
+
+/// A second attachment expires with its report and counts towards the cap.
+#[tokio::test]
+async fn sweep_counts_and_removes_a_core_and_its_stacktrace() {
+    let (app, st) = setup_diagnostics(|d| d.max_total_bytes = 250).await;
+    create_target(&app, "dev-1").await;
+    let blobs = |seed: &str| {
+        let (mut core, mut trace) = (fake_core(seed), format!("{{{seed}").into_bytes());
+        core.resize(100, b'.');
+        trace.resize(100, b'.');
+        (core, trace)
+    };
+    let (expired, big, kept) = (blobs("expired"), blobs("big"), blobs("kept"));
+    let id = post_both(&app, "dev-1", &expired.0, &expired.1).await;
+    age_crash(&st, id, 31).await;
+    let id = post_both(&app, "dev-1", &big.0, &big.1).await;
+    age_crash(&st, id, 1).await;
+    // Leaves 400 bytes after expiry; without the stacktraces it would be 200.
+    let id = post_both(&app, "dev-1", &kept.0, &kept.1).await;
+
+    let swept = run_sweep(&st).await.unwrap();
+    assert_eq!((swept.crashes, swept.blobs), (2, 4));
+    assert_eq!(crash_ids(&st).await, [id]);
+    for (core, trace) in [&expired, &big] {
+        assert!(!blob_exists(&st, core).await && !blob_exists(&st, trace).await);
+    }
+    assert!(blob_exists(&st, &kept.0).await && blob_exists(&st, &kept.1).await);
+    assert_eq!(run_sweep(&st).await.unwrap(), Swept::default());
+
+    let del = req("DELETE", "/rest/v1/targets/dev-1", None);
+    assert_eq!(status(&app, del).await, StatusCode::OK);
+    assert!(!blob_exists(&st, &kept.0).await && !blob_exists(&st, &kept.1).await);
 }
 
 #[tokio::test]

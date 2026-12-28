@@ -57,7 +57,8 @@ username, is `409`. Deleting, disabling or demoting your own account is `400`.
 | `GET` | `/rest/v1/targets/{cid}/attributes` | device-reported attributes |
 | `POST` / `DELETE` | `/rest/v1/targets/{cid}/targettype` | assign / unassign the target type |
 | `GET` | `/rest/v1/targets/{cid}/crashes` | crash reports ([raptor extension](#crash-and-reboot-reports-raptor-extension)) |
-| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/attachment` | download the core or stacktrace; admin only |
+| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/attachment` | download the core, or the stacktrace of a report without a core; admin only |
+| `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/stacktrace` | download the stacktrace; admin only |
 | `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/log` | download the log tail; admin only |
 | `GET` | `/rest/v1/targets/{cid}/reboots` | reboot reports |
 | `POST` / `GET` | `/rest/v1/targets/{cid}/metadata` | create (JSON array) / list metadata |
@@ -149,9 +150,11 @@ on. The lists work with it off too, so earlier reports stay readable.
     "softwareVersion": "1.4.0",         // as the device states it
     "distributionSetId": 7,             // the set it counts against, see below
     "buildIds": ["9f3a..."],
-    "attachmentType": "coredump",       // or "stacktrace"
+    "attachmentType": "coredump",       // or "stacktrace", if there is no core
     "attachmentSize": 482133,
     "attachmentSha256": "...",
+    "stacktraceSize": 2210,             // only next to a core
+    "stacktraceSha256": "...",
     "logSize": 5120,
     "logSha256": "...",
     "controllerId": "device-42",
@@ -159,6 +162,7 @@ on. The lists work with it off too, so earlier reports stay readable.
     "createdAt": 1700000003000,         // when raptor received it
     "_links": {
       "attachment": { "href": ".../crashes/17/attachment" },
+      "stacktrace": { "href": ".../crashes/17/stacktrace" },
       "log": { "href": ".../crashes/17/log" },
       "distributionset": { "href": ".../distributionsets/7" }
     }
@@ -166,6 +170,10 @@ on. The lists work with it off too, so earlier reports stay readable.
   "total": 1, "size": 1
 }
 ```
+
+`attachment*` describes the core if there is one, and otherwise the stacktrace.
+`stacktrace*` and its link are there only for a report with both, so
+`q=attachmentType==stacktrace` finds reports with no core.
 
 Fields the device left out (`signal`, `uptimeMs`, `softwareVersion`, the log)
 are omitted, and so is `distributionSetId` when nothing was installed or the set
@@ -179,9 +187,11 @@ Both lists are newest first unless `sort` says otherwise. `q` and `sort` take
 `signal`, `distributionSetId` and `attachmentType`, and reboots add `reason`.
 
 A core is `application/gzip` named `crash-{id}.core.gz`, a stacktrace
-`application/json`. Both downloads need the `admin` role, since a core can
-contain the device's security token; `read_only` users get `403`. A crash sent
-without a log answers `404` on `log`.
+`application/json` named `crash-{id}.json`. All downloads need the `admin` role,
+since a core can contain the device's security token; `read_only` users get
+`403`. `stacktrace` also works for a report with only a stacktrace. A crash sent
+without a log answers `404` on `log`, and one without a stacktrace on
+`stacktrace`.
 
 ### Crash groups (raptor extension)
 

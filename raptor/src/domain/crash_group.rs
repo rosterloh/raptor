@@ -2,8 +2,8 @@
 //! `crash_group` rows that count reports sharing one.
 //!
 //! The signature is the program, the signal and the top frames of the crashed
-//! thread as module + offset. A report without usable frames, which includes
-//! every core dump, falls back to program + signal.
+//! thread as module + offset. A report without usable frames, such as a core
+//! dump on its own, falls back to program + signal.
 
 use crate::entity::{crash_group, crash_group_target, crash_report};
 use crate::error::AppError;
@@ -136,14 +136,17 @@ fn signal_name(n: i32) -> String {
     .into()
 }
 
-/// The report's stacktrace, `None` if it is a core, too large or not JSON.
+/// The report's stacktrace, `None` if it has none or it is too large or not JSON.
 async fn stacktrace(st: &AppState, r: &crash_report::Model) -> Result<Option<Value>, AppError> {
-    if r.attachment_type != super::diagnostics::STACKTRACE || r.attachment_size > TRACE_MAX {
+    let Some((sha256, size)) = super::diagnostics::stacktrace_blob(r) else {
+        return Ok(None);
+    };
+    if size > TRACE_MAX {
         return Ok(None);
     }
     let bytes = st
         .store
-        .open(&r.attachment_sha256, None)
+        .open(sha256, None)
         .await?
         .try_fold(Vec::new(), |mut all, chunk| async move {
             all.extend_from_slice(&chunk);

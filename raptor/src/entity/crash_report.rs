@@ -1,5 +1,5 @@
-//! `crash_report`: one crash a device reported. The core or stacktrace and the
-//! optional log tail are blobs in the artifact store, named by sha256.
+//! `crash_report`: one crash a device reported. The core, stacktrace and log
+//! tail are blobs in the artifact store, named by sha256.
 
 use sea_orm::entity::prelude::*;
 
@@ -24,10 +24,14 @@ pub struct Model {
     pub software_version: Option<String>,
     /// JSON array of GNU build-ids, lowercase hex.
     pub build_ids: String,
-    /// `coredump` or `stacktrace`.
+    /// `coredump` or `stacktrace`; `coredump` if it came with both.
     pub attachment_type: String,
     pub attachment_sha256: String,
     pub attachment_size: i64,
+    /// The stacktrace that came with a core; one sent alone is the attachment.
+    pub stacktrace_sha256: Option<String>,
+    /// `0` without one.
+    pub stacktrace_size: i64,
     pub log_sha256: Option<String>,
     /// `0` without a log.
     pub log_size: i64,

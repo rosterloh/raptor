@@ -181,6 +181,36 @@ async fn a_repeat_with_the_manifest_last_cleans_up_only_its_own_blobs() {
 }
 
 #[tokio::test]
+async fn a_repeat_with_a_core_and_a_stacktrace_counts_once() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    create_target(&app, "dev-1").await;
+    let set = ds(&app, "a", "1.0").await;
+    set_installed(&st, "dev-1", set).await;
+    let m = manifest(json!({"report_id": ID}));
+    let (core, trace): (_, &[u8]) = (fake_core("both"), br#"{"both": 1}"#);
+    let [m, c, s] = [
+        ("manifest", m.as_bytes()),
+        ("coredump", &core[..]),
+        ("stacktrace", trace),
+    ];
+    let id = created(crash_parts(&app, "dev-1", &[m, c, s]).await).await;
+    for parts in [[m, s, c], [c, s, m], [s, m, c]] {
+        assert_eq!(created(crash_parts(&app, "dev-1", &parts).await).await, id);
+    }
+    // Another stacktrace under the same id goes, and takes nothing with it.
+    let other: &[u8] = br#"{"other": 1}"#;
+    let parts = [c, ("stacktrace", other), m];
+    assert_eq!(created(crash_parts(&app, "dev-1", &parts).await).await, id);
+
+    assert!(!blob_exists(&st, other).await);
+    assert!(blob_exists(&st, &core).await && blob_exists(&st, trace).await);
+    assert_eq!(crashes(&st).await, 1);
+    assert_eq!(health(&app, set).await["crashCount"], 1);
+    let groups = get(&app, "/rest/v1/crashgroups").await;
+    assert_eq!(groups["content"][0]["count"], 1);
+}
+
+#[tokio::test]
 async fn a_repeated_reboot_is_stored_and_counted_once() {
     let (app, st) = setup_diagnostics(|_| {}).await;
     create_target(&app, "dev-1").await;
@@ -249,15 +279,21 @@ async fn parallel_repeats_agree_on_one_report() {
         create_target(&app, &cid).await;
         let set = ds(&app, &cid, "1.0").await;
         set_installed(&st, &cid, set).await;
-        // Odd rounds send a different core and log in every copy.
+        // Odd rounds send different blobs in every copy.
         let core = |i: usize| fake_core(&format!("{round}/{}", if round % 2 == 1 { i } else { 0 }));
         let log = |i: usize| [b"log of ", &core(i)[..]].concat();
+        let trace = |i: usize| [b"{ of ", &core(i)[..]].concat();
 
         let sent = (0..6).map(|i| {
-            let (app, cid, core, log) = (app.clone(), cid.clone(), core(i), log(i));
+            let (app, cid) = (app.clone(), cid.clone());
+            let (core, trace, log) = (core(i), trace(i), log(i));
             tokio::spawn(async move {
                 let m = manifest(json!({"report_id": ID}));
-                let mut parts = vec![("coredump", &core[..]), ("log", &log[..])];
+                let mut parts = vec![
+                    ("coredump", &core[..]),
+                    ("stacktrace", &trace[..]),
+                    ("log", &log[..]),
+                ];
                 // At the limit only a manifest that comes first identifies a
                 // repeat; these start together, so none is there yet.
                 parts.insert(0, ("manifest", m.as_bytes()));
@@ -280,6 +316,7 @@ async fn parallel_repeats_agree_on_one_report() {
         for i in 0..6 {
             for (blob, used) in [
                 (core(i), &row.attachment_sha256),
+                (trace(i), row.stacktrace_sha256.as_ref().unwrap()),
                 (log(i), row.log_sha256.as_ref().unwrap()),
             ] {
                 use sha2::Digest;
@@ -646,7 +683,19 @@ async fn an_id_reused_for_another_report_is_logged() {
         created(crash_parts(&app, "dev-1", &parts).await).await;
     }
     created(reboot(&app, "dev-1", id_only.clone()).await).await;
+    // With a stacktrace too, and one that then goes missing.
+    let both_m = manifest(json!({"report_id": OTHER_ID}));
+    let both_m = ("manifest", both_m.as_bytes());
+    let trace: (&str, &[u8]) = ("stacktrace", b"{}");
+    let both_id = created(crash_parts(&app, "dev-1", &[both_m, first[1], trace]).await).await;
+    created(crash_parts(&app, "dev-1", &[both_m, trace, first[1]]).await).await;
+    created(crash_parts(&app, "dev-1", &[trace, first[1], both_m]).await).await;
     assert_eq!(warnings(), Vec::<String>::new());
+    created(crash_parts(&app, "dev-1", &[both_m, first[1]]).await).await;
+    created(crash_parts(&app, "dev-1", &[both_m, trace]).await).await;
+    let got = warnings();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|l| l.contains(&format!(" id={both_id} "))));
 
     let other_core = [("manifest", m), ("coredump", &changed[..]), ("log", b"l")];
     let no_log = [("coredump", &core[..]), ("manifest", m)];

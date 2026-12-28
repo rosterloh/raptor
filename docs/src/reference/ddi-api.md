@@ -275,13 +275,14 @@ answers `201` with the first report's `id`, stores nothing and counts nothing.
 | Part | Required | Content |
 |---|---|---|
 | `manifest` | yes | JSON, at most 64 KiB |
-| `coredump` | one of these two | a gzipped ELF core |
+| `coredump` | one of these two, or both | a gzipped ELF core |
 | `stacktrace` | | a JSON object; its first byte must be `{` |
 | `log` | no | the last log lines, any format, at most 1 MiB |
 
-Parts may come in any order, but [`manifest` is best first](#sending-a-report-again). `coredump` and `stacktrace` are limited by
-`max_attachment_size`. raptor checks how they start but not the rest; a
-stacktrace with [frames](#stacktrace-frames) is also grouped by them.
+Parts may come in any order, but [`manifest` is best first](#sending-a-report-again). `coredump` and `stacktrace` are each limited by
+`max_attachment_size`; if either is too large the whole report is refused.
+raptor checks how they start but not the rest. A report with a stacktrace that
+has [frames](#stacktrace-frames) is grouped by them, with or without a core.
 
 | Manifest key | Type | Required | Description |
 |---|---|---|---|

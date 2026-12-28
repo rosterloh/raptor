@@ -28,7 +28,7 @@ SoftwareModuleType        DistributionSetType
   its assigned and installed distribution sets.
 - **TargetAttribute** — key/value pairs a device reports via DDI `configData`.
 - **CrashReport** / **RebootReport** — what a device sent under
-  [`[diagnostics]`](../guides/diagnostics.md). A crash's attachment and log are
+  [`[diagnostics]`](../guides/diagnostics.md). A crash's core, stacktrace and log are
   blobs in the artifact store, counted as references alongside artifact rows.
 - **CrashGroup** — crash reports with the same signature. Its totals outlive the
   reports. Next to it, raptor keeps one row of estimated uptime and crash counts

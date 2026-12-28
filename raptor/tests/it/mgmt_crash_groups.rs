@@ -186,6 +186,43 @@ async fn cores_group_by_program_and_signal() {
     assert_eq!(v["content"][0]["count"], 2);
 }
 
+/// A core next to the stacktrace changes nothing, and an unusable stacktrace
+/// falls back as it does alone.
+#[tokio::test]
+async fn a_core_with_a_stacktrace_groups_by_its_frames() {
+    let (app, _) = setup_diagnostics(|_| {}).await;
+    create_target(&app, "dev-1").await;
+    let manifest = br#"{"boot_id": "b", "time": 5, "program": "/usr/bin/app", "signal": 11}"#;
+    let frame = |offset: u64| {
+        json!({"threads": [{"frames": [{"module": "app", "offset": offset}, {"module": "app", "offset": 16}]}]})
+            .to_string()
+    };
+    for (seed, trace) in [("1", frame(0x40)), ("2", frame(0x48)), ("3", "{}".into())] {
+        let core = fake_core(seed);
+        let parts = [
+            ("manifest", &manifest[..]),
+            ("coredump", &core[..]),
+            ("stacktrace", trace.as_bytes()),
+        ];
+        let r = multipart_parts("/DEFAULT/diag/v1/dev-1/crashes", None, &parts);
+        assert_eq!(status(&app, r).await, StatusCode::CREATED);
+    }
+    post_trace(&app, "dev-1", 0, 0x40).await;
+    let (_, v) = get(&app, &format!("{GROUPS}?sort=id:ASC")).await;
+    let got: Vec<_> = v["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| (g["title"].as_str().unwrap(), g["count"].as_i64().unwrap()))
+        .collect();
+    let want = [
+        ("app: SIGSEGV in app+0x40", 2),
+        ("app: SIGSEGV in app+0x48", 1),
+        ("app: SIGSEGV", 1),
+    ];
+    assert_eq!(got, want);
+}
+
 /// Everything here is readable by `read_only`, on or off.
 #[tokio::test]
 async fn read_only_users_and_a_disabled_server_can_read() {

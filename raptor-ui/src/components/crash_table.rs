@@ -80,6 +80,13 @@ pub fn CrashTable(of: CrashesOf) -> Element {
                                                     href: api::crash_download_url(&cid, c.id, "attachment"),
                                                     "{c.attachment_type}"
                                                 }
+                                                if c.stacktrace_size.is_some() {
+                                                    a {
+                                                        class: "text-primary hover:underline",
+                                                        href: api::crash_download_url(&cid, c.id, "stacktrace"),
+                                                        "stacktrace"
+                                                    }
+                                                }
                                                 if c.log_size.is_some() {
                                                     a {
                                                         class: "text-primary hover:underline",
