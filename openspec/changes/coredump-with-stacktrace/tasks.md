@@ -21,3 +21,4 @@
 ## 4. Docs and changelog
 
 - [x] 4.1 DDI and Management API references, configuration, diagnostics guide, `changelog.d/`
+- [x] 4.2 The guide's `systemd-coredump` script sends the core and the stacktrace in one report
