@@ -259,15 +259,37 @@ pub async fn first_crash(
         .await?)
 }
 
-/// Logs that a crash was answered from `first`. `attachment` is the type and
-/// sha256 of what came this time.
+/// What a crash report came with, besides its manifest.
+#[derive(Default)]
+pub struct CrashBlobs {
+    pub coredump: Option<StoredArtifact>,
+    pub stacktrace: Option<StoredArtifact>,
+    pub log: Option<StoredArtifact>,
+}
+
+/// The sha256 of a crash's core, stacktrace and log.
+pub type CrashShas = [Option<String>; 3];
+
+/// The sha256 and size of a report's stacktrace, sent with a core or alone.
+pub fn stacktrace_blob(r: &crash_report::Model) -> Option<(&str, i64)> {
+    if r.attachment_type == STACKTRACE {
+        return Some((&r.attachment_sha256, r.attachment_size));
+    }
+    Some((r.stacktrace_sha256.as_deref()?, r.stacktrace_size))
+}
+
+/// Logs that a crash was answered from `first`; `sent` is what came this time.
 pub fn log_repeated_crash(
     t: &target::Model,
     first: &crash_report::Model,
     m: &CrashManifest,
-    attachment: Option<(&str, &str)>,
-    log_sha256: Option<&str>,
+    sent: &CrashShas,
 ) {
+    let stored: CrashShas = [
+        (first.attachment_type == COREDUMP).then(|| first.attachment_sha256.clone()),
+        stacktrace_blob(first).map(|(sha256, _)| sha256.to_owned()),
+        first.log_sha256.clone(),
+    ];
     let same = first.boot_id == m.boot_id
         && first.occurred_at == m.time
         && first.program == m.program
@@ -275,8 +297,7 @@ pub fn log_repeated_crash(
         && first.signal == m.signal
         && first.software_version == m.software_version
         && first.build_ids == m.build_ids_json()
-        && attachment == Some((&first.attachment_type, &first.attachment_sha256))
-        && first.log_sha256.as_deref() == log_sha256;
+        && stored == *sent;
     log_repeat("crash", t, first.id, first.report_id.as_deref(), same);
 }
 
@@ -299,14 +320,26 @@ pub async fn record_crash(
     st: &AppState,
     t: &target::Model,
     m: CrashManifest,
-    attachment_type: &str,
-    attachment: &StoredArtifact,
-    log: Option<&StoredArtifact>,
+    blobs: &CrashBlobs,
 ) -> Result<crash_report::Model, AppError> {
+    let CrashBlobs {
+        coredump,
+        stacktrace,
+        log,
+    } = blobs;
+    let (attachment_type, attachment, beside_core) = match (coredump, stacktrace) {
+        (Some(core), trace) => (COREDUMP, core, trace.as_ref()),
+        (None, Some(trace)) => (STACKTRACE, trace, None),
+        (None, None) => {
+            return Err(AppError::BadRequest(
+                "multipart field 'coredump' or 'stacktrace' missing".into(),
+            ));
+        }
+    };
     let repeat = async |e: AppError| match first_crash(st, t.id, m.report_id.as_deref()).await? {
         Some(first) => {
-            let sent = Some((attachment_type, attachment.sha256.as_str()));
-            log_repeated_crash(t, &first, &m, sent, log.map(|l| l.sha256.as_str()));
+            let sent = [coredump, stacktrace, log].map(|b| b.as_ref().map(|b| b.sha256.clone()));
+            log_repeated_crash(t, &first, &m, &sent);
             Ok(first)
         }
         None => Err(e),
@@ -332,8 +365,10 @@ pub async fn record_crash(
         attachment_type: Set(attachment_type.into()),
         attachment_sha256: Set(attachment.sha256.clone()),
         attachment_size: Set(attachment.size),
-        log_sha256: Set(log.map(|l| l.sha256.clone())),
-        log_size: Set(log.map_or(0, |l| l.size)),
+        stacktrace_sha256: Set(beside_core.map(|s| s.sha256.clone())),
+        stacktrace_size: Set(beside_core.map_or(0, |s| s.size)),
+        log_sha256: Set(log.as_ref().map(|l| l.sha256.clone())),
+        log_size: Set(log.as_ref().map_or(0, |l| l.size)),
         created_at: Set(now_ms()),
         ..Default::default()
     }
@@ -450,7 +485,11 @@ pub(crate) async fn clear_ds<C: ConnectionTrait>(conn: &C, ds_id: i64) -> Result
 fn shas(rows: &[crash_report::Model]) -> Vec<String> {
     let mut v: Vec<String> = rows
         .iter()
-        .flat_map(|r| std::iter::once(&r.attachment_sha256).chain(&r.log_sha256))
+        .flat_map(|r| {
+            std::iter::once(&r.attachment_sha256)
+                .chain(&r.stacktrace_sha256)
+                .chain(&r.log_sha256)
+        })
         .cloned()
         .collect();
     v.sort();
@@ -521,7 +560,7 @@ pub async fn run_sweep(st: &AppState) -> Result<Swept, AppError> {
             }
             let mut n = 0;
             while excess > 0 && n < rows.len() {
-                excess -= rows[n].attachment_size + rows[n].log_size;
+                excess -= rows[n].attachment_size + rows[n].stacktrace_size + rows[n].log_size;
                 n += 1;
             }
             rows.truncate(n);
@@ -538,11 +577,13 @@ fn oldest_crashes() -> sea_orm::Select<crash_report::Entity> {
         .limit(BATCH)
 }
 
-/// Sum of every report's attachment and log size. A blob two reports share
-/// counts twice, so this can overstate what is on disk but never understate it.
+/// Sum of the sizes of every report's attachments and log. A blob two reports
+/// share counts twice, so this can overstate what is on disk but never
+/// understate it.
 async fn total_bytes(st: &AppState) -> Result<i64, AppError> {
     let size = crash_report::Column::AttachmentSize
         .into_expr()
+        .add(crash_report::Column::StacktraceSize.into_expr())
         .add(crash_report::Column::LogSize.into_expr());
     Ok(crash_report::Entity::find()
         .select_only()

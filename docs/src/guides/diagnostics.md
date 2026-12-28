@@ -1,6 +1,6 @@
 # Crash & Reboot Reports
 
-Devices can send raptor their crashes (a core dump or a stacktrace) and the
+Devices can send raptor their crashes (a core dump, a stacktrace or both) and the
 reason for each reboot. raptor files them under the target, next to the release
 it was running, and keeps them for as long as you allow. It is a raptor
 extension: hawkBit has nothing like it, and DDI clients are unaffected.
@@ -24,8 +24,8 @@ of them, are in the
 The endpoints are described in the
 [DDI reference](../reference/ddi-api.md#diagnostics-raptor-extension). If a
 reverse proxy sits in front of raptor, forward `/{tenant}/diag/` as well as
-`/{tenant}/controller/`, and allow request bodies a little larger than `max_attachment_size`
-(nginx: `client_max_body_size`).
+`/{tenant}/controller/`, and allow request bodies a little larger than `max_attachment_size`, or twice
+that if devices send a core and a stacktrace (nginx: `client_max_body_size`).
 
 Devices use the credentials they already have for updates. The target must
 exist: a report never registers one.
@@ -82,9 +82,9 @@ Put `kernel.core_pattern = |/usr/local/sbin/raptor-crash %P %s %t` in
 `/etc/sysctl.d/` to keep it across reboots. The script spools the core to
 `/var/tmp` first, so leave room there for one compressed core.
 
-> **Core dumps are grouped only by program and signal**, because raptor does not
+> **A core dump alone is grouped only by program and signal**, because raptor does not
 > unwind them. Every `SIGSEGV` of one program lands in one group, whatever the
-> cause. Send a [stacktrace](#send-a-stacktrace-instead) to tell them apart.
+> cause. Send a [stacktrace](#send-a-stacktrace) as well to tell them apart.
 
 ## Send crashes from `systemd-coredump`
 
@@ -117,12 +117,13 @@ while read -r entry; do
 done
 ```
 
-## Send a stacktrace instead
+## Send a stacktrace
 
-A device that unwinds on its own, or can't afford to upload cores, sends
-`stacktrace` in place of `coredump`: any JSON object. raptor stores it as is.
-If it has the [frames raptor understands](../reference/ddi-api.md#stacktrace-frames),
-crashes are grouped by them.
+A device that unwinds on its own sends a `stacktrace`: any JSON object, which
+raptor stores as is. If it has the
+[frames raptor understands](../reference/ddi-api.md#stacktrace-frames), crashes
+are grouped by them. Send it next to the `coredump` to have a core to open too,
+or in place of it if uploading cores costs too much.
 
 ```bash
 curl -H @/etc/raptor-diag/header \
@@ -191,6 +192,9 @@ gunzip crash.core.gz
 gdb /path/to/unstripped/app crash.core
 ```
 
+`attachment` is the core, or the stacktrace if the report has no core. If it has
+both, the stacktrace is at `…/crashes/17/stacktrace`.
+
 Or download it from the **Crashes** tab of the target in the console. Use the
 binary from the release the crash came from. `distributionSetId` is the
 set the crash counts against. A device that crashes after booting a new image but
@@ -206,7 +210,7 @@ the address a library was loaded at does not matter. Programs and modules count
 by file name: `/lib/libc.so.6` and `/usr/lib/libc.so.6` are the same.
 
 - Without usable frames, the program and signal alone decide. That covers
-  **every core dump**, and stacktraces that are over 1 MiB or in another shape.
+  **every core dump sent alone**, and stacktraces that are over 1 MiB or in another shape.
 - **A bug usually gets a new group with each release**, because rebuilding moves
   the offsets. Matching them across builds needs symbolication.
 

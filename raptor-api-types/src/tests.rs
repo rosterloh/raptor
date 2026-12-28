@@ -766,7 +766,7 @@ fn diagnostics_shapes() {
         "uptimeMs": 1234, "time": 5, "softwareVersion": "1.4.0",
         "distributionSetId": 7, "buildIds": ["abcd"],
         "attachmentType": "coredump", "attachmentSize": 10,
-        "attachmentSha256": "00", "logSize": 3, "logSha256": "11",
+        "attachmentSha256": "00", "stacktraceSize": 8, "stacktraceSha256": "22", "logSize": 3, "logSha256": "11",
         "controllerId": "d", "crashGroupId": 2, "createdAt": 6,
         "_links": {"attachment": {"href": "http://x/rest/v1/targets/d/crashes/4/attachment"}}
     }));

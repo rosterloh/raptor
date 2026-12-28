@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use migration::MigratorTrait;
-use raptor::domain::diagnostics::REBOOT_REASONS;
+use raptor::domain::diagnostics::{CrashBlobs, REBOOT_REASONS, record_crash};
 use raptor::entity::{crash_report, reboot_report, target};
 use raptor::state::AppState;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, PaginatorTrait};
@@ -176,6 +176,36 @@ async fn stores_a_stacktrace() {
 }
 
 #[tokio::test]
+async fn stores_a_core_and_its_stacktrace_in_either_order() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    create_target(&app, "dev-1").await;
+    let trace: &[u8] = br#"{"threads": []}"#;
+    for core_first in [true, false] {
+        let core = fake_core(&format!("both {core_first}"));
+        let mut parts: [Part; 3] = [
+            ("coredump", &core),
+            ("manifest", MANIFEST),
+            ("stacktrace", trace),
+        ];
+        if !core_first {
+            parts.reverse();
+        }
+        let (s, body) = send(&app, &parts).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let r = crash_report::Entity::find_by_id(body["id"].as_i64().unwrap())
+            .one(&st.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.attachment_type, "coredump");
+        assert_eq!(r.attachment_size, core.len() as i64);
+        assert_eq!(r.stacktrace_size, trace.len() as i64);
+        assert!(blob_exists(&st, &core).await);
+        assert!(blob_exists(&st, trace).await);
+    }
+}
+
+#[tokio::test]
 async fn malformed_crashes_are_400_and_leave_nothing() {
     let (app, st) = setup_diagnostics(|_| {}).await;
     create_target(&app, "dev-1").await;
@@ -191,11 +221,41 @@ async fn malformed_crashes_are_400_and_leave_nothing() {
         ("empty core", &[("manifest", MANIFEST), ("coredump", b"")]),
         ("not json", &[("manifest", MANIFEST), ("stacktrace", &core)]),
         (
-            "both types",
+            "both, no manifest",
+            &[("coredump", &core), ("stacktrace", trace)],
+        ),
+        (
+            "core twice",
             &[
                 ("manifest", MANIFEST),
                 ("coredump", &core),
                 ("stacktrace", trace),
+                ("coredump", &core),
+            ],
+        ),
+        (
+            "stacktrace twice",
+            &[
+                ("manifest", MANIFEST),
+                ("stacktrace", trace),
+                ("coredump", &core),
+                ("stacktrace", trace),
+            ],
+        ),
+        (
+            "good core, bad stacktrace",
+            &[
+                ("manifest", MANIFEST),
+                ("coredump", &core),
+                ("stacktrace", log),
+            ],
+        ),
+        (
+            "good stacktrace, bad core",
+            &[
+                ("manifest", MANIFEST),
+                ("stacktrace", trace),
+                ("coredump", log),
             ],
         ),
         (
@@ -233,6 +293,14 @@ async fn a_rejected_upload_keeps_a_blob_already_in_use() {
     let (s, _) = send(&app, &[("coredump", &core)]).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(blob_exists(&st, &core).await);
+
+    let trace: &[u8] = br#"{"shared": 1}"#;
+    let both = [("coredump", &core[..]), ("stacktrace", trace)];
+    let (s, _) = send(&app, &[("manifest", MANIFEST), both[0], both[1]]).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, _) = send(&app, &both).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(blob_exists(&st, trace).await, "the second report uses it");
 }
 
 #[tokio::test]
@@ -286,8 +354,11 @@ async fn recording_rechecks_the_hourly_limit() {
         .await
         .unwrap();
     let manifest = serde_json::from_slice(MANIFEST).unwrap();
-    let r =
-        raptor::domain::diagnostics::record_crash(&st, &t, manifest, "coredump", &late, None).await;
+    let blobs = CrashBlobs {
+        coredump: Some(late),
+        ..Default::default()
+    };
+    let r = record_crash(&st, &t, manifest, &blobs).await;
     assert!(matches!(
         r,
         Err(raptor::error::AppError::RateLimited { .. })
@@ -328,6 +399,39 @@ async fn oversized_parts_are_429() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "exactly at the limit");
+}
+
+/// The core and the stacktrace each get the whole of `max_attachment_size`.
+#[tokio::test]
+async fn a_core_and_its_stacktrace_are_limited_separately() {
+    const MAX: usize = 200_000; // two of these outgrow the room for the other parts
+    let (app, st) = setup_diagnostics(|d| d.max_attachment_size = MAX as u64).await;
+    create_target(&app, "dev-1").await;
+    let sized = |mut start: Vec<u8>, len: usize| {
+        start.resize(len, b' ');
+        start
+    };
+    let core = |len| sized(fake_core("pair"), len);
+    let trace = |len| sized(b"{}".to_vec(), len);
+    for (c, t, want) in [
+        (MAX + 1, 10, StatusCode::TOO_MANY_REQUESTS),
+        (MAX, MAX + 1, StatusCode::TOO_MANY_REQUESTS),
+        (MAX, 10 * MAX, StatusCode::TOO_MANY_REQUESTS),
+        (MAX, MAX, StatusCode::CREATED),
+    ] {
+        let (core, trace) = (core(c), trace(t));
+        for swap in [false, true] {
+            let mut pair = [("coredump", &core[..]), ("stacktrace", &trace[..])];
+            if swap {
+                pair.reverse();
+            }
+            let (s, body) = send(&app, &[("manifest", MANIFEST), pair[0], pair[1]]).await;
+            assert_eq!(s, want, "{c} and {t}: {body}");
+            let kept = want == StatusCode::CREATED;
+            assert_eq!(blob_exists(&st, &core).await, kept, "{c} and {t}");
+            assert_eq!(blob_exists(&st, &trace).await, kept, "{c} and {t}");
+        }
+    }
 }
 
 #[tokio::test]

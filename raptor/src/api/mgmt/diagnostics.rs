@@ -7,7 +7,7 @@ use super::mappers::{crash_report_rest, reboot_report_rest};
 use super::targets::find_by_cid;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
-use crate::domain::diagnostics::COREDUMP;
+use crate::domain::diagnostics::{COREDUMP, stacktrace_blob};
 use crate::entity::{crash_report, reboot_report};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -27,6 +27,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/rest/v1/targets/{cid}/crashes/{crash_id}/attachment",
             get(attachment),
+        )
+        .route(
+            "/rest/v1/targets/{cid}/crashes/{crash_id}/stacktrace",
+            get(stacktrace),
         )
         .route("/rest/v1/targets/{cid}/crashes/{crash_id}/log", get(log))
         .route("/rest/v1/targets/{cid}/reboots", get(reboots))
@@ -117,12 +121,27 @@ async fn attachment(
     Path((cid, crash_id)): Path<(String, i64)>,
 ) -> Result<Response, AppError> {
     let r = find_crash(&st, &who, &cid, crash_id).await?;
-    let (mime, name) = if r.attachment_type == COREDUMP {
-        ("application/gzip", format!("crash-{crash_id}.core.gz"))
-    } else {
-        ("application/json", format!("crash-{crash_id}.json"))
-    };
-    blob(&st, &r.attachment_sha256, r.attachment_size, mime, &name).await
+    if r.attachment_type != COREDUMP {
+        return stacktrace_response(&st, &r).await;
+    }
+    let name = format!("crash-{crash_id}.core.gz");
+    let (sha256, size) = (&r.attachment_sha256, r.attachment_size);
+    blob(&st, sha256, size, "application/gzip", &name).await
+}
+
+async fn stacktrace(
+    State(st): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path((cid, crash_id)): Path<(String, i64)>,
+) -> Result<Response, AppError> {
+    let r = find_crash(&st, &who, &cid, crash_id).await?;
+    stacktrace_response(&st, &r).await
+}
+
+async fn stacktrace_response(st: &AppState, r: &crash_report::Model) -> Result<Response, AppError> {
+    let (sha256, size) = stacktrace_blob(r).ok_or(AppError::NotFound("crash stacktrace"))?;
+    let name = format!("crash-{}.json", r.id);
+    blob(st, sha256, size, "application/json", &name).await
 }
 
 async fn log(

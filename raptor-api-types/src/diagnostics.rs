@@ -32,10 +32,16 @@ pub struct CrashReportRest {
     pub distribution_set_id: Option<i64>,
     #[serde(default)]
     pub build_ids: Vec<String>,
-    /// `coredump` (gzipped ELF core) or `stacktrace` (JSON).
+    /// `coredump` (gzipped ELF core) or `stacktrace` (JSON); `coredump` when
+    /// the report has both.
     pub attachment_type: String,
     pub attachment_size: i64,
     pub attachment_sha256: String,
+    /// The stacktrace that came with a core. `None` when either came alone.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stacktrace_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stacktrace_sha256: Option<String>,
     /// `None` when the report came without a log.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub log_size: Option<i64>,

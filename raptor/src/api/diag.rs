@@ -5,8 +5,8 @@
 
 use crate::domain::artifact::BlobClaim;
 use crate::domain::diagnostics::{
-    COREDUMP, CrashManifest, RebootBody, STACKTRACE, assert_crash_quota, first_crash,
-    log_repeated_crash, record_crash, record_reboot,
+    COREDUMP, CrashBlobs, CrashManifest, CrashShas, RebootBody, STACKTRACE, assert_crash_quota,
+    first_crash, log_repeated_crash, record_crash, record_reboot,
 };
 use crate::entity::{crash_report, target};
 use crate::error::AppError;
@@ -38,8 +38,12 @@ pub fn router(state: AppState) -> Router<AppState> {
     let body_limit = match state.cfg.diagnostics.max_attachment_size {
         0 => DefaultBodyLimit::disable(),
         n => DefaultBodyLimit::max(
-            usize::try_from(n.saturating_add(MANIFEST_MAX + LOG_MAX + FRAMING_MAX))
-                .unwrap_or(usize::MAX),
+            // A core and a stacktrace, each up to `n`.
+            usize::try_from(
+                n.saturating_mul(2)
+                    .saturating_add(MANIFEST_MAX + LOG_MAX + FRAMING_MAX),
+            )
+            .unwrap_or(usize::MAX),
         ),
     };
     Router::new()
@@ -108,22 +112,22 @@ async fn answer_repeat(
     m: &CrashManifest,
     mut mp: Multipart,
 ) -> i64 {
-    let (mut attachment, mut log) = (None, None);
+    let mut sent = CrashShas::default();
     while let Ok(Some(mut field)) = mp.next_field().await {
         let name = field.name().unwrap_or_default().to_owned();
         let mut hash = Sha256::new();
         while let Ok(Some(chunk)) = field.chunk().await {
             hash.update(&chunk);
         }
-        let sha256 = hex::encode(hash.finalize());
-        if name == "log" {
-            log = Some(sha256);
-        } else {
-            attachment = Some((name, sha256));
-        }
+        let part = match name.as_str() {
+            COREDUMP => 0,
+            STACKTRACE => 1,
+            "log" => 2,
+            _ => continue,
+        };
+        sent[part] = Some(hex::encode(hash.finalize()));
     }
-    let attachment = attachment.as_ref().map(|(n, s)| (n.as_str(), s.as_str()));
-    log_repeated_crash(t, first, m, attachment, log.as_deref());
+    log_repeated_crash(t, first, m, &sent);
     first.id
 }
 
@@ -142,8 +146,7 @@ async fn receive_crash(st: AppState, t: target::Model, mp: Multipart) -> Result<
 #[derive(Default)]
 struct CrashParts {
     manifest: Option<CrashManifest>,
-    attachment: Option<(&'static str, StoredArtifact)>,
-    log: Option<StoredArtifact>,
+    blobs: CrashBlobs,
     /// On every blob above, and on any whose storing failed half-way.
     claims: Vec<BlobClaim>,
 }
@@ -157,33 +160,34 @@ async fn store_crash(
 ) -> Result<i64, AppError> {
     let max = st.cfg.diagnostics.max_attachment_size;
     while let Some(field) = mp.next_field().await.map_err(multipart_error)? {
-        let claims = &mut parts.claims;
+        let (blobs, claims) = (&mut parts.blobs, &mut parts.claims);
         match field.name().unwrap_or_default() {
             "manifest" if parts.manifest.is_none() => {
                 let m = read_manifest(field).await?;
                 // With parts already stored, `record_crash` finds the repeat.
-                if parts.claims.is_empty()
+                if claims.is_empty()
                     && let Some(first) = first_crash(st, t.id, m.report_id.as_deref()).await?
                 {
                     return Ok(answer_repeat(t, &first, &m, mp).await);
                 }
                 parts.manifest = Some(m);
             }
-            COREDUMP if parts.attachment.is_none() => {
-                let a = store_part(st, field, COREDUMP, max, Some(&[0x1f, 0x8b]), claims).await?;
-                parts.attachment = Some((COREDUMP, a));
+            COREDUMP if blobs.coredump.is_none() => {
+                let magic = Some(&[0x1f, 0x8b][..]);
+                blobs.coredump = Some(store_part(st, field, COREDUMP, max, magic, claims).await?);
             }
-            STACKTRACE if parts.attachment.is_none() => {
-                let a = store_part(st, field, STACKTRACE, max, Some(b"{"), claims).await?;
-                parts.attachment = Some((STACKTRACE, a));
+            STACKTRACE if blobs.stacktrace.is_none() => {
+                let magic = Some(&b"{"[..]);
+                blobs.stacktrace =
+                    Some(store_part(st, field, STACKTRACE, max, magic, claims).await?);
             }
-            "log" if parts.log.is_none() => {
-                parts.log = Some(store_part(st, field, "log", LOG_MAX, None, claims).await?);
+            "log" if blobs.log.is_none() => {
+                blobs.log = Some(store_part(st, field, "log", LOG_MAX, None, claims).await?);
             }
             name => {
                 return Err(AppError::BadRequest(format!(
-                    "unexpected multipart field {name:.40?}: expected one 'manifest', one \
-                     'coredump' or 'stacktrace', and at most one 'log'"
+                    "unexpected multipart field {name:.40?}: expected one 'manifest', a \
+                     'coredump', a 'stacktrace' or both, and at most one 'log'"
                 )));
             }
         }
@@ -192,10 +196,7 @@ async fn store_crash(
         .manifest
         .take()
         .ok_or_else(|| AppError::BadRequest("multipart field 'manifest' missing".into()))?;
-    let (kind, attachment) = parts.attachment.as_ref().ok_or_else(|| {
-        AppError::BadRequest("multipart field 'coredump' or 'stacktrace' missing".into())
-    })?;
-    let r = record_crash(st, t, manifest, kind, attachment, parts.log.as_ref()).await?;
+    let r = record_crash(st, t, manifest, &parts.blobs).await?;
     Ok(r.id)
 }
 

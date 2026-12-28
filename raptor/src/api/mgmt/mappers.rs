@@ -190,6 +190,9 @@ pub fn crash_report_rest(
 ) -> raptor_api_types::CrashReportRest {
     let me = format!("{base}/rest/v1/targets/{cid}/crashes/{}", r.id);
     let mut links = json!({"attachment": {"href": format!("{me}/attachment")}});
+    if r.stacktrace_sha256.is_some() {
+        links["stacktrace"] = json!({"href": format!("{me}/stacktrace")});
+    }
     if r.log_sha256.is_some() {
         links["log"] = json!({"href": format!("{me}/log")});
     }
@@ -209,6 +212,8 @@ pub fn crash_report_rest(
         attachment_type: r.attachment_type.clone(),
         attachment_size: r.attachment_size,
         attachment_sha256: r.attachment_sha256.clone(),
+        stacktrace_size: r.stacktrace_sha256.as_ref().map(|_| r.stacktrace_size),
+        stacktrace_sha256: r.stacktrace_sha256.clone(),
         log_size: r.log_sha256.as_ref().map(|_| r.log_size),
         log_sha256: r.log_sha256.clone(),
         controller_id: Some(cid.to_string()),

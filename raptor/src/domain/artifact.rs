@@ -134,6 +134,7 @@ pub(crate) async fn gc_blob(st: &AppState, sha256: &str) -> Result<bool, AppErro
             .filter(
                 Condition::any()
                     .add(crash_report::Column::AttachmentSha256.eq(sha256))
+                    .add(crash_report::Column::StacktraceSha256.eq(sha256))
                     .add(crash_report::Column::LogSha256.eq(sha256)),
             )
             .count(&st.db)

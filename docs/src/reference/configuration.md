@@ -173,7 +173,7 @@ answer `404`.
 |---|---|---|---|
 | `enabled` | bool | `false` | accept reports, track uptime for [crash-free hours](../guides/diagnostics.md#crash-free-hours) and run the retention sweep |
 | `max_crashes_per_hour` | integer | `10` | crash reports stored per target in any hour; the next is `429` with `Retry-After` |
-| `max_attachment_size` | integer (bytes) | `33554432` (32 MiB) | largest core or stacktrace, as uploaded (compressed); beyond it is `429` |
+| `max_attachment_size` | integer (bytes) | `33554432` (32 MiB) | largest core or stacktrace, each, as uploaded (compressed); beyond it is `429` |
 | `retention_days` | integer | `30` | how long a report is kept, from when raptor received it; also how long a crash group is kept after it was last seen |
 | `max_total_bytes` | integer (bytes) | `1073741824` (1 GiB) | crash data kept across **all** targets; the oldest reports go first |
 | `interval_secs` | integer | `3600` | how often the retention sweep runs |

@@ -37,7 +37,7 @@ pub async fn target_crashes(
     get_json(&list_path(&path, offset, limit, None)).await
 }
 
-/// Where the browser downloads a crash's `attachment` or `log`.
+/// Where the browser downloads a crash's `attachment`, `stacktrace` or `log`.
 pub fn crash_download_url(cid: &str, crash: i64, what: &str) -> String {
     let cid = urlencode(cid);
     format!("{}/rest/v1/targets/{cid}/crashes/{crash}/{what}", base())

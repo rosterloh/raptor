@@ -4,6 +4,7 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database, EntityTrait};
 
 const AUTO_ASSIGNMENT: &str = "m20261215_000001_auto_assignment";
 const REPORT_ID: &str = "m20261227_000001_report_id";
+const CRASH_STACKTRACE: &str = "m20261228_000001_crash_stacktrace";
 
 /// How many migrations run before the one called `name`.
 fn before(name: &str) -> u32 {
@@ -247,4 +248,35 @@ async fn report_id_migration_keeps_existing_reports() {
     Migrator::up(&db, None).await.unwrap();
     let crashes = raptor::entity::crash_report::Entity::find();
     assert_eq!(crashes.count(&db).await.unwrap(), 3);
+}
+
+/// Reports from before the migration read as having one attachment, up and
+/// after a round trip down.
+#[tokio::test]
+async fn crash_stacktrace_migration_keeps_existing_reports() {
+    use raptor::entity::crash_report;
+    use sea_orm::ConnectionTrait;
+
+    let db = crate::common::fresh_db().await;
+    Migrator::up(&db, Some(before(CRASH_STACKTRACE)))
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO target (id, controller_id, name, security_token, update_status, \
+         created_at, updated_at) VALUES (1, 'dev-1', 'dev-1', 't', 'registered', 0, 0)",
+        "INSERT INTO crash_report (target_id, boot_id, occurred_at, program, build_ids, \
+         attachment_type, attachment_sha256, attachment_size, created_at) \
+         VALUES (1, 'b', 5, 'app', '[]', 'stacktrace', 'aa', 9, 0)",
+    ] {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    let undo = Migrator::migrations().len() as u32 - before(CRASH_STACKTRACE);
+    for _ in 0..2 {
+        Migrator::up(&db, None).await.unwrap();
+        let rows = crash_report::Entity::find().all(&db).await.unwrap();
+        let r = &rows[0];
+        assert_eq!((rows.len(), r.attachment_size), (1, 9));
+        assert_eq!((&r.stacktrace_sha256, r.stacktrace_size), (&None, 0));
+        Migrator::down(&db, Some(undo)).await.unwrap();
+    }
 }
