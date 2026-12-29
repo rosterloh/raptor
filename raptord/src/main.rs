@@ -1,0 +1,91 @@
+use clap::{Parser, Subcommand};
+use raptord::config::Config;
+use raptord::spool::Spool;
+use raptord::status;
+use raptord::uploader::Uploader;
+use std::ffi::OsString;
+use std::io;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::net::{SocketAddr, UnixDatagram};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use tokio::signal::unix::{SignalKind, signal};
+
+/// Sends crash and reboot reports from this device to raptor.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[arg(long, global = true, default_value = "/etc/raptord/config.toml")]
+    config: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Upload spooled reports until stopped (the systemd service)
+    Run,
+    /// Show the spooled reports, the last upload and the last error
+    Status,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = Config::load(&cli.config).and_then(|cfg| match cli.command {
+        Command::Run => run(cfg),
+        Command::Status => status::render(&Spool::view(cfg.spool.clone()))
+            .map(|text| print!("{text}"))
+            .map_err(|e| format!("reading {}: {e}", cfg.spool.dir.display())),
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("raptord: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cfg: Config) -> Result<(), String> {
+    let spool = Spool::open(cfg.spool.clone())
+        .map_err(|e| format!("opening {}: {e}", cfg.spool.dir.display()))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let result = runtime.block_on(async {
+        let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+        let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+        let uploader = Uploader::new(cfg, spool).map_err(|e| format!("HTTP client: {e:?}"))?;
+        notify("READY=1");
+        tokio::select! {
+            () = uploader.run() => {}
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+        notify("STOPPING=1");
+        Ok(())
+    });
+    // Without waiting for a DNS lookup, which can take long on a dead network.
+    runtime.shutdown_background();
+    result
+}
+
+/// `sd_notify(3)`; does nothing outside systemd.
+fn notify(state: &str) {
+    let Some(socket) = std::env::var_os("NOTIFY_SOCKET") else {
+        return;
+    };
+    let send = || -> io::Result<()> {
+        let addr = match socket.as_bytes() {
+            [b'@', name @ ..] => SocketAddr::from_abstract_name(name)?,
+            path => SocketAddr::from_pathname(OsString::from_vec(path.to_vec()))?,
+        };
+        UnixDatagram::unbound()?.send_to_addr(state.as_bytes(), &addr)?;
+        Ok(())
+    };
+    if let Err(e) = send() {
+        eprintln!("<4>sd_notify: {e}");
+    }
+}

@@ -48,6 +48,7 @@
 - [Management API](./reference/management-api.md)
 - [DDI API](./reference/ddi-api.md)
 - [CLI](./reference/cli.md)
+- [raptord](./reference/raptord.md)
 - [Error Codes](./reference/errors.md)
 
 # Help

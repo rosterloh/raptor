@@ -50,6 +50,7 @@ mod mgmt_type_keys;
 mod mgmt_types;
 mod mgmt_users;
 mod migrations;
+mod raptord;
 mod retention;
 mod storage_s3;
 mod ui_serving;

@@ -1,0 +1,49 @@
+[Unit]
+Description=raptor device agent
+Documentation=https://github.com/rosterloh/raptor
+# Not After=network-online.target: reports are spooled until there is a network.
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/raptord run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+StateDirectory=raptord
+StateDirectoryMode=0700
+
+MemoryHigh=48M
+MemoryMax=64M
+TasksMax=32
+
+# --- Sandboxing / hardening ---
+# Root without capabilities: it still reads its own 0600 config and token, but
+# can't override the permissions of anything else.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
