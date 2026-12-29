@@ -239,12 +239,14 @@ gdb /path/to/unstripped/app crash.core
 `attachment` is the core, or the stacktrace if the report has no core. If it has
 both, the stacktrace is at `…/crashes/17/stacktrace`.
 
-Or download it from the **Crashes** tab of the target in the console. Use the
-binary from the release the crash came from. `distributionSetId` is the
-set the crash counts against. A device that crashes after booting a new image but
-before [reporting success](./reporting-success.md) is filed under the new set if it
-sends a `software_version` equal to that set's `version`. Without one, or if it
-matches neither set, the crash goes to the set raptor has recorded as installed.
+Or use the **Crashes** tab of the target in the
+[console](web-console.md#crashes): it shows the crashed thread's frames and the
+log, and has the downloads. To open a core, use the binary from the release the
+crash came from. `distributionSetId` is the set the crash counts against. A
+device that crashes after booting a new image but before [reporting
+success](./reporting-success.md) is filed under the new set if it sends a
+`software_version` equal to that set's `version`. Without one, or if it matches
+neither set, the crash goes to the set raptor has recorded as installed.
 
 ## Crash groups
 
