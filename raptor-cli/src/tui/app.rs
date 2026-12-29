@@ -45,6 +45,8 @@ pub enum Mode {
     Normal,
     Search {
         input: String,
+        /// Why the server refused `input`, when the prompt reopened on it.
+        error: Option<String>,
     },
     Assign {
         cid: String,
@@ -87,7 +89,11 @@ pub struct App {
     pub targets: Vec<TargetRest>,
     /// Kept across frames: it holds the scroll offset as well as the selection.
     pub table: TableState,
+    /// The filter `targets` was fetched with, as typed.
     pub query: Option<String>,
+    /// A filter whose reply is still out (empty clears it). It becomes `query`
+    /// only with its rows, so the title never names a filter they don't match.
+    pending_query: Option<String>,
     targets_gen: u64,
 
     pub detail_actions: Vec<ActionRest>,
@@ -119,6 +125,7 @@ impl App {
             targets: Vec::new(),
             table: TableState::default(),
             query: None,
+            pending_query: None,
             targets_gen: 0,
             detail_actions: Vec::new(),
             detail_history: Vec::new(),
@@ -193,13 +200,24 @@ impl App {
         });
     }
 
+    pub fn search(&mut self, input: String) {
+        self.pending_query = Some(input);
+        self.fetch_targets();
+    }
+
+    /// Sends the pending filter if there is one, so a refresh that supersedes
+    /// its request doesn't lose it.
     pub fn fetch_targets(&mut self) {
         self.loading = true;
         self.targets_gen += 1;
         let generation = self.targets_gen;
         let client = self.client.clone();
         let args = api::ListArgs {
-            q: self.query.clone(),
+            q: self
+                .pending_query
+                .as_ref()
+                .or(self.query.as_ref())
+                .and_then(|text| target_fiql(text)),
             sort: None,
             limit: Some(200),
             offset: None,
@@ -276,8 +294,17 @@ impl App {
             Msg::Targets(generation, _) if generation != self.targets_gen => {}
             Msg::Targets(_, r) => {
                 self.loading = false;
-                if let Some(rows) = self.record("targets", r) {
-                    self.set_targets(rows);
+                match (self.pending_query.take(), r) {
+                    // The rows on screen still match `query`, so not stale.
+                    (Some(input), Err(e)) => self.reject_search(input, e.to_string()),
+                    (pending, r) => {
+                        if let Some(rows) = self.record("targets", r) {
+                            if let Some(input) = pending {
+                                self.query = (!input.trim().is_empty()).then_some(input);
+                            }
+                            self.set_targets(rows);
+                        }
+                    }
                 }
             }
             // A reply for a row already moved off must not set or clear the error.
@@ -316,6 +343,18 @@ impl App {
                 self.refresh_all();
             }
             Msg::Done(Err(e)) => self.set_status(format!("error: {e}")),
+        }
+    }
+
+    fn reject_search(&mut self, input: String, error: String) {
+        // The operator may have opened another prompt meanwhile.
+        if matches!(self.mode, Mode::Normal) {
+            self.mode = Mode::Search {
+                input,
+                error: Some(error),
+            };
+        } else {
+            self.set_status(format!("filter {input}: {error}"));
         }
     }
 
@@ -400,5 +439,51 @@ impl App {
         if let Some(cid) = self.selected_cid() {
             self.fetch_detail(cid);
         }
+    }
+}
+
+/// The FIQL for what was typed in the filter prompt. Text without a FIQL
+/// operator is a contains match on name and controller ID, as in the console;
+/// it is quoted so that spaces and FIQL punctuation don't end the value.
+fn target_fiql(text: &str) -> Option<String> {
+    // `==`, `!=` or `=word=`. An unknown word counts too: the server names the
+    // error, where a contains match would just find nothing.
+    let has_operator = text.contains("!=")
+        || text.match_indices('=').any(|(i, _)| {
+            text[i + 1..]
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .starts_with('=')
+        });
+    if has_operator {
+        return Some(text.into());
+    }
+    let term = text.trim().replace('\\', r"\\").replace('\'', r"\'");
+    (!term.is_empty()).then(|| format!("name=='*{term}*',controllerId=='*{term}*'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::target_fiql;
+
+    #[test]
+    fn plain_text_becomes_a_contains_match_and_fiql_is_kept() {
+        assert_eq!(
+            target_fiql(" dev-042 ").as_deref(),
+            Some("name=='*dev-042*',controllerId=='*dev-042*'")
+        );
+        assert_eq!(
+            target_fiql(r"a, b's\c=d").as_deref(),
+            Some(r"name=='*a, b\'s\\c=d*',controllerId=='*a, b\'s\\c=d*'")
+        );
+        for fiql in [
+            "name==a*",
+            "tag!=beta",
+            "group=in=(a,b)",
+            "name=zz=1",
+            "name==",
+        ] {
+            assert_eq!(target_fiql(fiql).as_deref(), Some(fiql));
+        }
+        assert_eq!(target_fiql("  "), None);
     }
 }

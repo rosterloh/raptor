@@ -278,7 +278,7 @@ $ raptorctl tui [--refresh <seconds>]   # default 5, 0 disables auto-refresh
 |---|---|
 | `↑↓` / `j`/`k`, `g`/`G` | move the selection in the focused panel |
 | `Tab` | switch focus between targets and rollouts; the focused panel has the accent border, and target keys (`/ a t y c f`) act only while targets are focused |
-| `/` | filter targets (sent server-side as a FIQL `q=`) |
+| `/` | filter targets on the server: plain text finds names and controller IDs containing it; a query with a FIQL operator (`updateStatus==error`) is sent as typed; empty clears the filter |
 | `a` | assign a distribution set to the selected target; type to filter the list, `Enter` assigns at once |
 | `Tab` (in the `a` list) | change the action type: `forced` (the default each time the list opens), `soft`, `downloadonly` |
 | `Del` (in the `a` list) | delete the highlighted distribution set (`y` to confirm); refused while any action references it |
@@ -293,5 +293,6 @@ It respects `NO_COLOR`, works over SSH and inside tmux, and requires at least
 an 80x24 terminal.
 The assign list's title names the target and the action type. For `timeforced`
 or a maintenance window, use the [Management API](actions.md).
-An active filter shows in the targets panel title; a failed or timed-out
-refresh (15 s) leaves `⚠ stale` in the header until that fetch succeeds again.
+An active filter shows in the targets panel title once its targets have loaded.
+If the server refuses it, the list and title stay as they were and the prompt
+reopens with your text and the error. A failed or timed-out refresh (15 s) leaves `⚠ stale` in the header until that fetch succeeds again.
