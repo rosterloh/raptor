@@ -22,7 +22,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tokio::net::TcpSocket;
 use tokio::time::Instant;
@@ -92,6 +92,15 @@ impl Rig {
         d.log(b"last words").unwrap();
         d.commit(json!({"boot_id": "b", "time": 5, "program": "app"}))
             .unwrap();
+    }
+
+    /// Makes every report look this old.
+    fn age(&self, days: u64) {
+        let then = SystemTime::now() - Duration::from_secs(days * 86_400);
+        for e in self.spool.list().unwrap() {
+            let f = fs::File::open(self.spool.path(&e).join("report.json")).unwrap();
+            f.set_modified(then).unwrap();
+        }
     }
 
     fn spooled(&self) -> usize {
@@ -313,6 +322,53 @@ async fn wrong_credentials_and_an_unknown_target_keep_the_reports() {
     rig.reboot("b3");
     drive(&mut gateway, next).await;
     assert_eq!((rig.spooled(), rig.stored().await.1), (0, 3));
+}
+
+#[tokio::test]
+async fn a_clock_jump_costs_no_report_its_first_try() {
+    let mut rig = Rig::new(|c| c.ddi.anonymous = false).await;
+    let target = json!([{"controllerId": "dev-1", "securityToken": "right"}]);
+    status(&rig.app, req("POST", "/rest/v1/targets", Some(target))).await;
+    let token = rig.dir.path().join("token");
+    let mut up = rig.uploader(&format!("target_token_file = {token:?}"));
+    for i in 0..5 {
+        rig.reboot(&format!("b{i}"));
+    }
+    let mut now = drive(&mut up, Instant::now()).await;
+    assert_eq!(rig.spooled(), 5);
+
+    rig.age(60);
+    // No token file, no connection, then a wrong token: each costs the one tried.
+    now = drive(&mut up, now).await;
+    assert!(rig.last_error().contains("reading"), "{}", rig.last_error());
+    assert_eq!(rig.spooled(), 4);
+    fs::write(&token, "wrong").unwrap();
+    now = drive(&mut up, now).await;
+    assert_eq!(rig.spooled(), 3);
+    rig.start();
+    now = drive(&mut up, now).await;
+    assert!(rig.last_error().contains("401"), "{}", rig.last_error());
+    assert_eq!(rig.spooled(), 2);
+    fs::write(&token, "right").unwrap();
+    drive(&mut up, now).await;
+    assert_eq!((rig.spooled(), rig.stored().await.1), (0, 2));
+}
+
+#[tokio::test]
+async fn old_reports_expire_while_the_device_stays_offline() {
+    let rig = Rig::new(|_| {}).await;
+    rig.crash(&b"core"[..]);
+    rig.reboot("old");
+    rig.age(31);
+    rig.reboot("new");
+    let mut up = rig.uploader("");
+    let mut now = Instant::now();
+    for _ in 0..4 {
+        now = drive(&mut up, now).await;
+    }
+    let left = rig.spool.list().unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(!rig.spool.is_over_age(&left[0]));
 }
 
 #[tokio::test]

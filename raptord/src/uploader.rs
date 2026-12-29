@@ -14,6 +14,8 @@ use tokio::time::Instant;
 
 const BACKOFF_MIN: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(3600);
+/// For a core that keeps timing out: each try may cost tens of MB.
+const BACKOFF_MAX_SLOW: Duration = Duration::from_secs(86_400);
 /// The longest `Retry-After` obeyed, against a broken proxy.
 const RETRY_AFTER_MAX: Duration = Duration::from_secs(86_400);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -45,6 +47,8 @@ enum Scope {
     Device,
     Kind,
     Report,
+    /// The report, whose core took longer than `upload.timeout_secs`.
+    SlowCore,
 }
 
 #[derive(Debug, PartialEq)]
@@ -105,11 +109,15 @@ impl Uploader {
         self.reports
             .retain(|n, _| entries.iter().any(|e| e.name == *n));
 
-        let due = entries.iter().map(|e| (self.due(e), e));
-        let Some((at, e)) = due.min_by_key(|(at, e)| {
-            // Untried and small ones first, so nothing waits for a stuck or slow one.
+        let due = entries
+            .iter()
+            .map(|e| (self.due(e), self.spool.is_over_age(e), e));
+        let Some((at, over_age, e)) = due.min_by_key(|(at, over_age, e)| {
+            // Those over the age limit first: they go after one more try, so all get
+            // their turn even if everything is held back for months. Then untried and
+            // small ones, so nothing waits for a stuck or slow one.
             let failures = self.reports.get(&e.name).map_or(0, |h| h.failures);
-            ((*at).max(now), failures, e.core)
+            ((*at).max(now), !over_age, failures, e.core)
         }) else {
             return now + IDLE;
         };
@@ -143,19 +151,25 @@ impl Uploader {
                 let hold = match scope {
                     Scope::Device => &mut self.device,
                     Scope::Kind => self.kinds.entry(e.kind.clone()).or_insert_with(fresh),
-                    Scope::Report => self.reports.entry(e.name.clone()).or_insert_with(fresh),
+                    Scope::Report | Scope::SlowCore => {
+                        self.reports.entry(e.name.clone()).or_insert_with(fresh)
+                    }
                 };
                 hold.failures = hold.failures.saturating_add(1);
-                let wait = after.unwrap_or_else(|| backoff(hold.failures, random()));
+                let max = match scope {
+                    Scope::SlowCore => BACKOFF_MAX_SLOW,
+                    _ => BACKOFF_MAX,
+                };
+                let wait = after.unwrap_or_else(|| backoff(hold.failures, max, random()));
                 hold.until = now + started.elapsed() + wait;
                 self.failed(match removed {
                     Ok(()) => format!("{what} not sent, next try in {}s: {detail}", wait.as_secs()),
                     Err(err) => format!("deleting {what}: {err}"),
                 });
-                // Only now, with an upload tried: when the network sets a wrong
-                // clock right, new reports look old.
-                if let Err(err) = self.spool.expire() {
-                    self.failed(format!("deleting old reports: {err}"));
+                // Only this one: when the network sets a wrong clock right, new
+                // reports look old, and the others had no try since.
+                if over_age && let Err(err) = self.spool.expire(e) {
+                    self.failed(format!("deleting old {what}: {err}"));
                 }
             }
         }
@@ -222,6 +236,8 @@ impl Uploader {
             Err(err) => {
                 let scope = if err.is_connect() {
                     Scope::Device
+                } else if e.core && err.is_timeout() {
+                    Scope::SlowCore
                 } else {
                     Scope::Report
                 };
@@ -275,11 +291,11 @@ fn judge(status: StatusCode, headers: &HeaderMap) -> Outcome {
     }
 }
 
-/// Doubles from [`BACKOFF_MIN`] to [`BACKOFF_MAX`], less up to half of it by `r`,
-/// so a fleet spreads out after an outage.
-fn backoff(failures: u32, r: f64) -> Duration {
-    let full = BACKOFF_MIN * 2u32.pow(failures.clamp(1, 10) - 1);
-    full.min(BACKOFF_MAX).mul_f64(1.0 - r / 2.0)
+/// Doubles from [`BACKOFF_MIN`] to `max`, less up to half of it by `r`, so a fleet
+/// spreads out after an outage.
+fn backoff(failures: u32, max: Duration, r: f64) -> Duration {
+    let full = BACKOFF_MIN * 2u32.pow(failures.clamp(1, 13) - 1);
+    full.min(max).mul_f64(1.0 - r / 2.0)
 }
 
 /// From 0 to 1. The standard library seeds each `RandomState` from the system.
@@ -304,13 +320,54 @@ mod tests {
 
     #[test]
     fn backoff_doubles_up_to_an_hour_and_keeps_at_least_half() {
-        let secs = |n, r| backoff(n, r).as_secs();
+        let secs = |n, r| backoff(n, BACKOFF_MAX, r).as_secs();
         assert_eq!(
             [1, 2, 3, 7, 8, 9, u32::MAX].map(|n| secs(n, 0.0)),
             [30, 60, 120, 1920, 3600, 3600, 3600]
         );
         assert_eq!(secs(1, 1.0), 15);
+        let slow = |n| backoff(n, BACKOFF_MAX_SLOW, 0.0).as_secs();
+        assert_eq!([1, 8, 12, 13].map(slow), [30, 3840, 61_440, 86_400]);
         assert!((0.0..=1.0).contains(&random()) && random() != random());
+    }
+
+    #[tokio::test]
+    async fn only_a_core_that_keeps_timing_out_waits_up_to_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        // Connects, but never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let cfg = Config::parse(&format!(
+            "url = \"http://{}\"\ncontroller_id = \"dev-1\"\n[spool]\ndir = {:?}\n\
+             min_free_bytes = 0\n[upload]\ntimeout_secs = 1\ninitial_delay_secs = 0\n",
+            server.local_addr().unwrap(),
+            dir.path()
+        ))
+        .unwrap();
+        let spool = Spool::open(cfg.spool.clone()).unwrap();
+        let mut up = Uploader::new(cfg, spool.clone()).unwrap();
+        for core in [true, false] {
+            let mut d = spool.draft(Kind::Crash).unwrap();
+            if core {
+                d.coredump(&b"core"[..]).unwrap();
+            }
+            d.stacktrace(b"{}").unwrap();
+            d.commit(serde_json::json!({})).unwrap();
+        }
+        let entries = spool.list().unwrap();
+        let now = Instant::now();
+        for e in &entries {
+            let hold = Hold {
+                failures: 20,
+                until: now,
+            };
+            up.reports.insert(e.name.clone(), hold);
+        }
+        up.step(now).await;
+        up.step(now).await;
+        let wait = |e: &Entry| (up.reports[&e.name].until - now).as_secs();
+        assert!(entries[0].core && wait(&entries[0]) >= 43_200);
+        assert!(!entries[1].core && wait(&entries[1]) <= 3610);
+        assert_eq!(spool.list().unwrap().len(), 2);
     }
 
     #[test]

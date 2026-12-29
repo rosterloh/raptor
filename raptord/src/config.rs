@@ -41,6 +41,8 @@ fn default_tenant() -> String {
 pub struct SpoolConfig {
     pub dir: PathBuf,
     pub max_bytes: u64,
+    /// For one core, compressed.
+    pub max_core_bytes: u64,
     pub max_age_days: u64,
     pub min_free_bytes: u64,
 }
@@ -50,6 +52,8 @@ impl Default for SpoolConfig {
         Self {
             dir: "/var/lib/raptord".into(),
             max_bytes: 100 << 20,
+            // raptor's default `max_attachment_size`.
+            max_core_bytes: 32 << 20,
             max_age_days: 30,
             min_free_bytes: 50 << 20,
         }
@@ -178,6 +182,7 @@ mod tests {
             let c = Config::parse(&raw).unwrap();
             assert_eq!(c.tenant, "DEFAULT");
             assert_eq!(c.spool.max_bytes, 100 << 20);
+            assert_eq!(c.spool.max_core_bytes, 33_554_432);
             let id = c.identity().unwrap();
             assert_eq!(id.controller_id, "dev");
             assert_eq!(id.auth.unwrap(), format!("{scheme} s3").as_str());

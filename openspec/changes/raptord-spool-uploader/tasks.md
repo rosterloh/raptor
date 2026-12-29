@@ -13,7 +13,8 @@
 - [x] 2.1 Integration tests against an in-process raptor: offline then online, a lost response, `429` with and without `Retry-After`, wrong credentials, a stuck report
 - [x] 2.2 Full spool, and a kill between write and rename
 - [x] 2.3 The binary: `READY=1`, and SIGTERM during an upload
-- [x] 2.4 `systemd-analyze verify`; binary size and idle memory
+- [x] 2.4 Clock jump, a long time offline, refused and oversized cores, slow cores, damaged entries, a long log
+- [x] 2.5 `systemd-analyze verify`; binary size and idle memory
 
 ## 3. Docs and changelog
 

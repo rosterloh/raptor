@@ -41,7 +41,8 @@ target_token_file = "/etc/raptord/token"
 | `gateway_token` or `gateway_token_file` | none | the gateway token, instead of a target token |
 | `[spool] dir` | `/var/lib/raptord` | where reports wait. The unit's sandbox only allows writing below the default |
 | `[spool] max_bytes` | `104857600` (100 MiB) | space for all waiting reports |
-| `[spool] max_age_days` | `30` | older reports are deleted, once an upload has failed |
+| `[spool] max_core_bytes` | `33554432` (32 MiB) | largest core, compressed; a larger one is left out of its report. Set it to the server's [`max_attachment_size`](configuration.md): raptor refuses the whole report over a larger core |
+| `[spool] max_age_days` | `30` | an older report is deleted once its own upload has failed |
 | `[spool] min_free_bytes` | `52428800` (50 MiB) | space always left available on the filesystem |
 | `[upload] timeout_secs` | `300` | for one whole report; raise it for large cores on slow links |
 | `[upload] initial_delay_secs` | `300` | the first upload after a start waits a random time up to this |
@@ -57,6 +58,16 @@ Reports with a core go first, oldest first, then the others, oldest first. A new
 core never pushes out a report without one; it is left out instead. Each deleted
 report is logged.
 
+Room within `max_bytes` is made when a report is complete, so a core that is left
+out has cost no other report its place. Until then a new core takes space on top
+of `max_bytes`, as much as `max_core_bytes`. `min_free_bytes` is kept all the time;
+older cores deleted for it are lost even if the new core is left out in the end.
+
+Anything in `reports/` that is not a readable report is logged once, counts
+towards `max_bytes` and is deleted before any report. It does not hold up the others.
+
+Of a log only the last 1 MiB is kept, which is the most that raptor takes.
+
 ## What happens to a report
 
 | Answer | raptord |
@@ -69,6 +80,8 @@ report is logged.
 | anything else, or a timeout | keeps it; other reports go on |
 
 Waiting times double from about 30 seconds to an hour, less a random part, and
-`Retry-After` replaces them. Each report has a fixed
+`Retry-After` replaces them. For a report with a core that keeps timing out they
+go up to a day, as each try may send tens of megabytes; raise `timeout_secs` if
+that happens. Each report has a fixed
 [`report_id`](ddi-api.md#sending-a-report-again), so one whose answer was lost is
 counted once.
