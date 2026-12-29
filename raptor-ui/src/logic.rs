@@ -157,6 +157,103 @@ pub fn crash_free_note(h: &raptor_api_types::DsHealthRest) -> String {
     }
 }
 
+/// Linux numbering, with the names the server uses in crash group titles.
+pub fn signal_name(signal: Option<i32>) -> String {
+    let Some(n) = signal else {
+        return "—".into();
+    };
+    match n {
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        11 => "SIGSEGV",
+        24 => "SIGXCPU",
+        25 => "SIGXFSZ",
+        31 => "SIGSYS",
+        _ => return format!("signal {n}"),
+    }
+    .into()
+}
+
+/// Largest stacktrace the console fetches; the server reads frames up to here too.
+pub const STACKTRACE_MAX: i64 = 1024 * 1024;
+
+/// The size of a report's stacktrace, whether it came alone or with a core.
+pub fn stacktrace_size(c: &raptor_api_types::CrashReportRest) -> Option<i64> {
+    c.stacktrace_size
+        .or_else(|| (c.attachment_type == "stacktrace").then_some(c.attachment_size))
+}
+
+/// The crashed thread of a stacktrace, one `#0 module+offset` line per frame.
+/// `None` when it is not in the documented shape or no frame lies in a known module.
+pub fn crash_frames(stacktrace: &str) -> Option<String> {
+    // A device controls both lists, and each `pc` is looked up in every module.
+    const SHOWN: usize = 100;
+    let trace: serde_json::Value = serde_json::from_str(stacktrace).ok()?;
+    let threads = trace["threads"].as_array()?;
+    let thread = threads
+        .iter()
+        .find(|t| t["crashed"] == true)
+        .or_else(|| threads.first())?;
+    let frames = thread["frames"].as_array()?;
+    let located: Vec<_> = frames
+        .iter()
+        .take(SHOWN)
+        .map(|f| locate_frame(f, &trace["modules"]))
+        .collect();
+    if located.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut lines: Vec<String> = located
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| match l {
+            Some((module, offset)) => format!("#{i} {}+{offset:#x}", file_name(module)),
+            None => format!("#{i} ??"),
+        })
+        .collect();
+    if frames.len() > SHOWN {
+        lines.push(format!("… {} more in the download", frames.len() - SHOWN));
+    }
+    Some(lines.join("\n"))
+}
+
+/// A frame's module and its offset there: given, or worked out from `pc`.
+fn locate_frame<'a>(
+    frame: &'a serde_json::Value,
+    modules: &'a serde_json::Value,
+) -> Option<(&'a str, u64)> {
+    // An integer or a `"0x..."` string.
+    let address = |v: &serde_json::Value| {
+        v.as_u64()
+            .or_else(|| u64::from_str_radix(v.as_str()?.strip_prefix("0x")?, 16).ok())
+    };
+    if let (Some(module), Some(offset)) = (frame["module"].as_str(), address(&frame["offset"])) {
+        return Some((module, offset));
+    }
+    let pc = address(&frame["pc"])?;
+    modules.as_array()?.iter().find_map(|m| {
+        let (base, end) = (address(&m["base"])?, address(&m["end"])?);
+        (base..end)
+            .contains(&pc)
+            .then_some((m["path"].as_str()?, pc - base))
+    })
+}
+
+/// The last path component, as in crash group titles. A line break in a name
+/// must not look like another frame.
+fn file_name(path: &str) -> String {
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    let name = path.rsplit('/').find(|p| !p.is_empty()).unwrap_or(path);
+    name.chars()
+        .take(128)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
 /// `fw 1.0, fw 1.1`, shortened past three sets.
 pub fn set_names(sets: &[raptor_api_types::DsRef]) -> String {
     const SHOWN: usize = 3;
@@ -870,5 +967,78 @@ mod tests {
         assert_eq!(set_names(&[]), "—");
         assert_eq!(set_names(&sets[..2]), "fw 1.0, fw 1.1");
         assert_eq!(set_names(&sets), "fw 1.0, fw 1.1, fw 1.2 +2");
+    }
+
+    #[test]
+    fn signals_are_named_or_numbered() {
+        assert_eq!(signal_name(Some(11)), "SIGSEGV");
+        assert_eq!(signal_name(Some(64)), "signal 64");
+        assert_eq!(signal_name(None), "—");
+    }
+
+    #[test]
+    fn stacktrace_size_is_never_the_cores() {
+        let report = |kind: &str, stacktrace: Option<i64>| {
+            serde_json::from_value::<raptor_api_types::CrashReportRest>(serde_json::json!({
+                "id": 1, "program": "app", "bootId": "b", "time": 0, "createdAt": 0,
+                "attachmentType": kind, "attachmentSize": 5000, "attachmentSha256": "",
+                "stacktraceSize": stacktrace
+            }))
+            .unwrap()
+        };
+        assert_eq!(stacktrace_size(&report("coredump", None)), None);
+        assert_eq!(stacktrace_size(&report("coredump", Some(70))), Some(70));
+        assert_eq!(stacktrace_size(&report("stacktrace", None)), Some(5000));
+    }
+
+    #[test]
+    fn crash_frames_reads_module_and_offset() {
+        let trace = r#"{"threads": [
+            {"frames": [{"module": "idle", "offset": 1}]},
+            {"crashed": true, "frames": [
+                {"module": "/usr/lib/libfoo.so.1", "offset": "0x1234"},
+                {"pc": "0x10"},
+                {"module": "/usr/bin/a\npp (deleted)", "offset": 64}
+            ]}
+        ]}"#;
+        let want = "#0 libfoo.so.1+0x1234\n#1 ??\n#2 a?pp+0x40";
+        assert_eq!(crash_frames(trace).as_deref(), Some(want));
+    }
+
+    #[test]
+    fn crash_frames_looks_up_pc() {
+        // No thread is marked, so the first one counts; `end` is exclusive.
+        let trace = r#"{
+            "threads": [{"frames": [{"pc": "0x5581c0a04040"}, {"pc": 94015770918912}]}],
+            "modules": [
+                {"path": "/usr/bin/app", "base": "0x5581c0a00000", "end": "0x5581c0a10000"}
+            ]
+        }"#;
+        assert_eq!(crash_frames(trace).as_deref(), Some("#0 app+0x4040\n#1 ??"));
+    }
+
+    #[test]
+    fn crash_frames_rejects_other_shapes() {
+        for trace in [
+            "",
+            "{\"threads\": [",
+            "[]",
+            r#"{"backtrace": ["main", "abort"]}"#,
+            r#"{"threads": []}"#,
+            r#"{"threads": [{"frames": []}]}"#,
+            r#"{"threads": [{"frames": [{"pc": "0x10", "symbol": "main"}]}]}"#,
+            r#"{"threads": {"frames": "<script>"}}"#,
+        ] {
+            assert_eq!(crash_frames(trace), None, "{trace}");
+        }
+    }
+
+    #[test]
+    fn crash_frames_caps_a_deep_stack() {
+        let frames = vec![serde_json::json!({"module": "app", "offset": 1}); 103];
+        let trace = serde_json::json!({"threads": [{"frames": frames}]}).to_string();
+        let shown = crash_frames(&trace).unwrap();
+        assert_eq!(shown.lines().count(), 101);
+        assert!(shown.ends_with("#99 app+0x1\n… 3 more in the download"));
     }
 }

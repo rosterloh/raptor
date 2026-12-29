@@ -87,7 +87,7 @@ The console surfaces the core read/observe workflow and common actions:
 - the actions feed,
 - [crash groups](diagnostics.md#crash-groups), a target's crashes, and the
   estimated [crash-free hours](diagnostics.md#crash-free-hours) of a distribution
-  set on its detail page,
+  set on its detail page; see [Crashes](#crashes),
 - users (admins only).
 
 ### Live updates
@@ -139,6 +139,19 @@ Target detail shows the group and lets you edit it in place. A group can be
 moved but not cleared: `PUT /rest/v1/targets/{id}` reads an omitted `group` as
 "leave unchanged", so there is no way to express "unset" — see the
 [Targets guide](targets.md).
+
+### Crashes
+
+The **Crashes** tab of a target and the page of a crash group list reports with
+their signal and the device's uptime at the crash. The `+` in front of a report
+opens the rest: the device's own time, boot ID, attachment sizes and build IDs.
+
+For admins it also shows the first 100 frames of the crashed thread, as
+`module+offset`, and the log. They are fetched only when the report is opened. A
+stacktrace over 1 MiB, or without
+[frames raptor understands](../reference/ddi-api.md#stacktrace-frames), can only
+be downloaded, as can core dumps. A `read_only` user sees neither these
+nor the downloads.
 
 ### Rollouts
 

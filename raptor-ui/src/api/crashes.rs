@@ -2,7 +2,7 @@
 
 use raptor_api_types::*;
 
-use super::{ApiResult, base, get_json, list_path, with_sort};
+use super::{ApiResult, NO_BODY, base, get_json, list_path, net, send, with_sort};
 use crate::logic::urlencode;
 
 pub async fn crash_groups(
@@ -37,10 +37,21 @@ pub async fn target_crashes(
     get_json(&list_path(&path, offset, limit, None)).await
 }
 
+/// A crash's `attachment`, `stacktrace` or `log`.
+fn crash_file_path(cid: &str, crash: i64, what: &str) -> String {
+    format!("/rest/v1/targets/{}/crashes/{crash}/{what}", urlencode(cid))
+}
+
 /// Where the browser downloads a crash's `attachment`, `stacktrace` or `log`.
 pub fn crash_download_url(cid: &str, crash: i64, what: &str) -> String {
-    let cid = urlencode(cid);
-    format!("{}/rest/v1/targets/{cid}/crashes/{crash}/{what}", base())
+    format!("{}{}", base(), crash_file_path(cid, crash, what))
+}
+
+/// A crash's `stacktrace` or `log` as text, invalid UTF-8 replaced. Admins only.
+pub async fn crash_text(cid: &str, crash: i64, what: &str) -> ApiResult<String> {
+    let path = crash_file_path(cid, crash, what);
+    let resp = send(reqwest::Method::GET, &path, NO_BODY).await?;
+    resp.text().await.map_err(net)
 }
 
 pub async fn ds_health(id: i64) -> ApiResult<DsHealthRest> {
