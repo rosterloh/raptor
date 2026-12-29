@@ -9,7 +9,32 @@ It targets Yocto 6.1 (blacksail) and needs only OpenEmbedded-Core. Older
 releases ship a Rust below raptor's floor of 1.98.1.
 
 The commands below run from an initialised build directory (after
-`oe-init-build-env` or `bitbake-setup`).
+`oe-init-build-env` or `bitbake-setup`). If you don't have one, start with the
+next section.
+
+## Try the layer on its own
+
+`meta-raptor/raptor-blacksail.conf.json` is a
+[`bitbake-setup`](https://docs.yoctoproject.org/bitbake/bitbake-user-manual/bitbake-user-manual-environment-setup.html)
+configuration with only OpenEmbedded-Core and this layer. Use it to try the
+recipe or to test a change to it. To use `raptorctl` in your own build, skip to
+[Add the recipe](#add-the-recipe).
+
+```console
+$ git clone https://github.com/rosterloh/raptor
+$ git clone -b 2.20 https://git.openembedded.org/bitbake
+$ ./bitbake/bin/bitbake-setup init raptor/meta-raptor/raptor-blacksail.conf.json
+```
+
+It asks for a machine (`qemux86-64` or `qemuarm64`), then prints the
+`init-build-env` file to source. After that, `bitbake raptorctl` works without
+adding the layer, and it builds from your clone, so edits to the recipe apply
+directly. The recipe still fetches raptor's source from the release tag, not
+from the clone.
+
+Pass the file by its local path: `bitbake-setup` can't find the layer if it
+gets the file from a URL. The configuration follows the blacksail branches, so
+two setups made at different times can differ.
 
 ## Add the recipe
 

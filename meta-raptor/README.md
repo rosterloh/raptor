@@ -7,6 +7,9 @@ the release named in `conf/layer.conf`.
 |---|---|
 | `raptorctl` | the CLI and TUI client, for the target, the build host (`raptorctl-native`) and an SDK (`nativesdk-raptorctl`) |
 
+`raptor-blacksail.conf.json` is a `bitbake-setup` configuration for building the
+layer on its own.
+
 Setup, updating for a new release and publishing from a build are covered in
 [Using raptorctl from Yocto](../docs/src/guides/yocto.md).
 
