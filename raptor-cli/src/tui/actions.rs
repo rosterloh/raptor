@@ -65,6 +65,7 @@ fn handle_targets(app: &mut App, key: KeyEvent) {
         KeyCode::Char('/') => {
             app.mode = Mode::Search {
                 input: String::new(),
+                error: None,
             }
         }
         KeyCode::Char('a') => {
@@ -131,19 +132,15 @@ fn yank_selected(app: &mut App) {
 }
 
 fn handle_search(app: &mut App, key: KeyEvent) {
-    let Mode::Search { input } = &mut app.mode else {
+    let Mode::Search { input, .. } = &mut app.mode else {
         return;
     };
     match key.code {
         KeyCode::Esc => app.mode = Mode::Normal,
         KeyCode::Enter => {
-            app.query = if input.is_empty() {
-                None
-            } else {
-                Some(input.clone())
-            };
+            let input = std::mem::take(input);
             app.mode = Mode::Normal;
-            app.fetch_targets();
+            app.search(input);
         }
         KeyCode::Backspace => {
             input.pop();

@@ -8,7 +8,9 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Clear, List, ListItem, Paragraph, Row, Table};
+use ratatui::widgets::{
+    Block, BorderType, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap,
+};
 use std::fmt::Display;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,9 +75,16 @@ pub fn draw(f: &mut Frame, app: &mut App, theme: &Theme) {
         Mode::Assign { .. } => draw_assign_modal(f, app, theme, area),
         Mode::Help => draw_help_modal(f, theme, area),
         Mode::TagInput { cid, input } => {
-            draw_prompt(f, theme, area, &format!("tag {cid} with"), input)
+            draw_prompt(f, theme, area, &format!("tag {cid} with"), input, None)
         }
-        Mode::Search { input } => draw_prompt(f, theme, area, "filter (FIQL q=)", input),
+        Mode::Search { input, error } => draw_prompt(
+            f,
+            theme,
+            area,
+            "filter (text or FIQL)",
+            input,
+            error.as_deref(),
+        ),
         Mode::ConfirmCancel { cid, aid } => draw_confirm(
             f,
             theme,
@@ -494,7 +503,7 @@ fn draw_help_modal(f: &mut Frame, theme: &Theme, area: Rect) {
     let lines = [
         "↑↓ / j k   move selection",
         "g / G      first / last",
-        "/          filter targets (server-side FIQL)",
+        "/          filter targets (text or FIQL)",
         "a          assign a distribution set",
         "Tab        in the assign list: next action type",
         "t          tag the selected target",
@@ -513,11 +522,30 @@ fn draw_help_modal(f: &mut Frame, theme: &Theme, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-fn draw_prompt(f: &mut Frame, theme: &Theme, area: Rect, title: &str, input: &str) {
-    let rect = centered(area, 60, 3);
+/// `error` says why the server refused `input`; it gets three wrapped lines.
+fn draw_prompt(
+    f: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    title: &str,
+    input: &str,
+    error: Option<&str>,
+) {
+    let rect = centered(area, 60, if error.is_some() { 6 } else { 3 });
     f.render_widget(Clear, rect);
     let block = panel(theme, title, theme.accent);
-    f.render_widget(Paragraph::new(format!("{input}_")).block(block), rect);
+    let [input_area, error_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(block.inner(rect));
+    f.render_widget(block, rect);
+    f.render_widget(Paragraph::new(format!("{input}_")), input_area);
+    if let Some(error) = error {
+        f.render_widget(
+            Paragraph::new(error)
+                .style(Style::default().fg(theme.error))
+                .wrap(Wrap { trim: true }),
+            error_area,
+        );
+    }
 }
 
 fn draw_confirm(f: &mut Frame, theme: &Theme, area: Rect, text: &str) {
@@ -564,13 +592,17 @@ mod tests {
     }
 
     fn test_app_at(url: String) -> App {
+        app_at(url).0
+    }
+
+    fn app_at(url: String) -> (App, tokio::sync::mpsc::UnboundedReceiver<Msg>) {
         let cfg = Resolved {
             url,
             user: "u".into(),
             pass: "p".into(),
             token: None,
         };
-        App::new(Client::new(&cfg), 0).0
+        App::new(Client::new(&cfg), 0)
     }
 
     fn ds(id: i64, name: &str) -> raptor_api_types::DsRest {
@@ -811,6 +843,170 @@ mod tests {
         ));
         assert!(app.targets.is_empty());
         assert!(app.loading, "the current request is still out");
+    }
+
+    /// Serves `/targets` as raptor does: a filter it can't parse is a 400. Each
+    /// request's path goes to the returned receiver.
+    fn target_server() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut conn = BufReader::new(conn.unwrap());
+                let (mut request, mut line) = (String::new(), String::new());
+                conn.read_line(&mut request).unwrap();
+                while conn.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let path = request.split(' ').nth(1).unwrap().to_string();
+                let page = |rows: Vec<TargetRest>| {
+                    let n = rows.len();
+                    (
+                        "200 OK",
+                        serde_json::json!({"content": rows, "total": n, "size": n}),
+                    )
+                };
+                let (status, body) = match path.strip_prefix("/rest/v1/targets?") {
+                    None => ("404 Not Found", serde_json::json!({})),
+                    Some(q) if !q.contains("q=") => page(vec![
+                        target("dev-001", "in_sync"),
+                        target("dev-042", "in_sync"),
+                    ]),
+                    Some(q) if !q.contains("%3D%3D") || q.contains("%3D%3D&") => (
+                        "400 Bad Request",
+                        serde_json::json!({
+                            "exceptionClass": "x", "errorCode": "x",
+                            "message": "invalid FIQL query",
+                        }),
+                    ),
+                    Some(_) => page(vec![target("dev-042", "in_sync")]),
+                };
+                let body = body.to_string();
+                write!(
+                    conn.get_mut(),
+                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                let _ = tx.send(path);
+            }
+        });
+        (url, rx)
+    }
+
+    /// Types `text` into the filter prompt and presses Enter.
+    fn search(app: &mut App, text: &str) {
+        use crossterm::event::KeyCode;
+        handle_key(app, key(KeyCode::Char('/')));
+        for c in text.chars() {
+            handle_key(app, key(KeyCode::Char(c)));
+        }
+        handle_key(app, key(KeyCode::Enter));
+    }
+
+    /// Lists every target, applies `text` as the filter and waits for the
+    /// reply. Returns the app and the path of the filtered request.
+    async fn searched(text: &str) -> (App, String) {
+        async fn settle(app: &mut App, msgs: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>) {
+            while app.loading {
+                let msg = tokio::time::timeout(std::time::Duration::from_secs(10), msgs.recv())
+                    .await
+                    .expect("no reply")
+                    .unwrap();
+                app.handle_msg(msg);
+            }
+        }
+        let (url, paths) = target_server();
+        let (mut app, mut msgs) = app_at(url);
+        app.fetch_targets();
+        settle(&mut app, &mut msgs).await;
+        search(&mut app, text);
+        settle(&mut app, &mut msgs).await;
+        let path = paths.try_iter().filter(|p| p.contains("q=")).last();
+        (app, path.expect("no filtered request"))
+    }
+
+    /// The title used to name a filter the server had refused, above rows it
+    /// never matched (#276).
+    #[tokio::test]
+    async fn rejected_filter_keeps_title_and_rows_and_shows_the_error() {
+        let (mut app, _) = searched("name==").await;
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("dev-001"), "{s}");
+        assert!(s.contains(" Targets (2) ─"), "title names a filter: {s}");
+        assert!(s.contains("name==_"), "the prompt keeps the text: {s}");
+        assert!(s.contains("invalid FIQL query (HTTP 400)"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn plain_text_filter_finds_the_target() {
+        let (mut app, _) = searched("dev-042").await;
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" Targets (1) · q=dev-042 "), "{s}");
+        assert!(!s.contains("dev-001"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn fiql_filter_is_sent_unchanged() {
+        let (mut app, path) = searched("name==dev*;updateStatus=in=(error)").await;
+        assert!(
+            path.contains("?q=name%3D%3Ddev%2A%3BupdateStatus%3Din%3D%28error%29&"),
+            "{path}"
+        );
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("q=name==dev*;updateStatus=in=(error) "), "{s}");
+    }
+
+    fn reply(app: &mut App, generation: u64, r: anyhow::Result<Vec<TargetRest>>) {
+        app.handle_msg(Msg::Targets(generation, r));
+    }
+
+    /// Replies to an older filter, good or bad, change nothing once a newer one
+    /// is out; until that one answers, the title keeps naming what is shown.
+    #[tokio::test]
+    async fn late_replies_to_an_older_filter_are_dropped() {
+        let mut app = test_app();
+        reply(&mut app, 0, Ok(vec![target("a", "in_sync")]));
+        search(&mut app, "older");
+        let older = app.targets_gen();
+        search(&mut app, "newer");
+        let newer = app.targets_gen();
+
+        reply(&mut app, older, Ok(vec![target("old", "in_sync")]));
+        reply(&mut app, older, Err(anyhow::anyhow!("boom")));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" Targets (1) ─") && s.contains("● a "), "{s}");
+        assert!(matches!(app.mode, Mode::Normal), "{s}");
+
+        reply(&mut app, newer, Ok(vec![target("new", "in_sync")]));
+        reply(&mut app, older, Ok(vec![target("old", "in_sync")]));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("· q=newer ") && s.contains("● new "), "{s}");
+    }
+
+    /// `r` or an auto-refresh supersedes the filter's own request, so the
+    /// refresh has to carry the filter.
+    #[tokio::test]
+    async fn refresh_keeps_a_filter_still_in_flight() {
+        let mut app = test_app();
+        search(&mut app, "dev");
+        app.refresh_all();
+        let generation = app.targets_gen();
+        reply(&mut app, generation, Ok(vec![target("dev-1", "in_sync")]));
+        assert!(screen(&mut app, 80, 24).contains("· q=dev "));
+
+        // Rejected while another prompt is up: that prompt stays, and the
+        // filter that matches the rows stays with them.
+        search(&mut app, "name==");
+        handle_key(&mut app, key(crossterm::event::KeyCode::Char('t')));
+        let generation = app.targets_gen();
+        reply(&mut app, generation, Err(anyhow::anyhow!("boom")));
+        assert!(matches!(app.mode, Mode::TagInput { .. }));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("filter name==: boom"), "{s}");
+        assert!(s.contains("· q=dev "), "{s}");
     }
 
     /// No panic below the size gate, nor between it and the detail breakpoint.
