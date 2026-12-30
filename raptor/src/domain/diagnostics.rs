@@ -418,6 +418,7 @@ pub async fn record_crash(
     let what = Contact::Crash {
         on: running,
         time: r.occurred_at,
+        arrived: r.created_at,
     };
     contact(st, t.id, installed, what).await;
     Ok(r)
@@ -473,6 +474,7 @@ pub async fn record_reboot(
         abnormal,
         on: running,
         time: r.occurred_at,
+        arrived: r.created_at,
     };
     contact(st, t.id, installed, what).await;
     Ok(r)

@@ -22,7 +22,7 @@ metric charts and alerts.
 ## Impact
 
 - `migration` (table `heartbeat`, two columns on `target_uptime`, one on
-  `ds_health`), `raptor` (`api::diag`, `api::mgmt::diagnostics`,
+  `ds_health`, indexes on `crash_report` and `reboot_report`), `raptor` (`api::diag`, `api::mgmt::diagnostics`,
   `domain::heartbeat`, `domain::health`, `domain::diagnostics`),
   `raptor-api-types`, docs.
 - Additive and behind `[diagnostics] enabled`. No change to hawkBit wire formats;

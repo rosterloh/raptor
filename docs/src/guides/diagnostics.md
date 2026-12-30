@@ -329,11 +329,16 @@ the two apart yet and calls it all estimated.
 - The interval is not crash-free if the heartbeat has `crashes`, or if the device
   reported a crash or one of the fault reboots below with a `time` in it. The
   report may come before or after. Crashes are counted from crash reports only.
+- If that `time` is in no interval raptor has counted, as when a board without a
+  battery-backed clock reports before it has synced, the interval the report
+  **arrived** in is not crash-free instead. raptor knows that once the next
+  heartbeat is there. If the interval with that `time` arrives later still, the
+  failure moves to it.
 - **No time counts twice.** A target that sends heartbeats gets nothing for its
   polls. Of a heartbeat, only time not counted yet is added: not what polls
   counted before the first heartbeat, nor what another heartbeat covered.
 - Polls count again once raptor has had no heartbeat for **3 intervals**, at least
-  3 hours. Heartbeats that were only held up then fill in what is missing, and what
+  3 hours and at most 12, however long the last one was. Heartbeats that were only held up then fill in what is missing, and what
   was estimated meanwhile stays estimated.
 - raptor places the interval by the device's clock. One that seems over 30 days old, as
   from a clock that is not set, is stored but counts for nothing, and the target
@@ -359,9 +364,9 @@ Without heartbeats, raptor derives uptime from when a device contacts it.
 Either way:
 
 - Counting starts when a device first contacts raptor on the set, with
-  `[diagnostics]` enabled, and never looks back: raptor keeps no record of
-  earlier polls. `since` says when. Until there is uptime, there is no
-  percentage.
+  `[diagnostics]` enabled. raptor keeps no record of earlier polls, but a
+  heartbeat can add time from before, up to 30 days back. `since` is the start of
+  the earliest time counted. Until there is uptime, there is no percentage.
 
 Where the estimate is off:
 

@@ -147,7 +147,7 @@ pub struct DsHealthRest {
     /// `None` until some uptime is recorded.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub crash_free_percent: Option<f64>,
-    /// When tracking of this set began, epoch millis.
+    /// Start of the earliest time counted for this set, epoch millis.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub since: Option<i64>,
 }

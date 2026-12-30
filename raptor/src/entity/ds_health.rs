@@ -17,7 +17,8 @@ pub struct Model {
     pub measured_ms: i64,
     pub crashes: i64,
     pub abnormal_reboots: i64,
-    /// When tracking began for this pair.
+    /// When tracking began for this pair, or the earliest time counted if a
+    /// heartbeat covered some from before.
     pub since: i64,
     /// Tenant this row belongs to — see `target::Model::tenant` for the rationale.
     #[sea_orm(default_value = "DEFAULT")]

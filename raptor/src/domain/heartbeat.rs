@@ -4,7 +4,10 @@
 //! Crashes are counted from crash reports alone. A heartbeat's own number only
 //! says that its interval was not crash-free, as reports can be refused by the
 //! hourly limit. So does a crash report or a fault reboot from within the
-//! interval, whichever arrives first; both times are the device's.
+//! interval, whichever arrives first; both times are the device's. If that time
+//! is in no counted interval, as from a clock that is not set, the failure
+//! belongs to the interval its report arrived in, by raptor's clock, until a
+//! late heartbeat turns up that does contain it.
 
 use crate::domain::diagnostics::{
     BOOT_ID_MAX, VERSION_MAX, assert_hourly_quota, check_text, log_repeat, report_id, running_set,
@@ -17,12 +20,15 @@ use crate::util::now_ms;
 use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    QueryFilter, QueryOrder, QuerySelect, QueryTrait, TransactionTrait,
 };
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 
 const DURATION_MAX_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long before an interval a report may arrive and still be in it. Intervals
+/// don't meet exactly: `time` may be in whole seconds, and an agent starts late.
+const GAP_MS: i64 = 5 * 60 * 1000;
 const METRICS_MAX: usize = 32;
 const METRIC_NAME_MAX: usize = 64;
 
@@ -107,7 +113,10 @@ pub async fn record_heartbeat(
     let created_at = heartbeat::Column::CreatedAt;
     assert_hourly_quota(&txn, sent, created_at, limit, "hourly heartbeat", t).await?;
 
-    let crashed = b.crashes > 0 || failed_in(&txn, t.id, b.time - b.duration_ms, b.time).await?;
+    let now = now_ms();
+    let span = Span::new(b.time, b.duration_ms, now);
+    let failures = failures(&txn, t.id, &span).await?;
+    let crashed = b.crashes > 0 || !failures.is_empty();
     let interval = Measured {
         ds_id,
         time: b.time,
@@ -128,11 +137,16 @@ pub async fn record_heartbeat(
         metrics: Set(metrics),
         counted_ms: Set(counted_ms),
         crashed: Set(crashed),
-        created_at: Set(now_ms()),
+        created_at: Set(now),
         ..Default::default()
     }
     .insert(&txn)
     .await?;
+    if counted_ms > 0 {
+        for (ds, ms) in unspoil(&txn, t.id, r.id, &failures).await? {
+            health::add_crashed(&txn, ds, t.id, -ms).await?;
+        }
+    }
     txn.commit().await?;
     tracing::debug!(controller_id = %t.controller_id, id = r.id, counted_ms, "heartbeat");
     Ok(r.id)
@@ -174,68 +188,194 @@ async fn set_then(
     Ok(candidates.into_iter().find(named).or(running))
 }
 
-/// Whether the target reported a crash or a fault reboot from `from..to`.
-async fn failed_in<C: ConnectionTrait>(
-    conn: &C,
-    target_id: i64,
-    from: i64,
-    to: i64,
-) -> Result<bool, AppError> {
-    use {crash_report::Column as C, reboot_report::Column as R};
-    let crashes = crash_report::Entity::find()
-        .filter(C::TargetId.eq(target_id))
-        .filter(C::OccurredAt.gte(from))
-        .filter(C::OccurredAt.lt(to))
-        .count(conn)
-        .await?;
-    let reboots = reboot_report::Entity::find()
-        .filter(R::TargetId.eq(target_id))
-        .filter(R::OccurredAt.gte(from))
-        .filter(R::OccurredAt.lt(to))
-        .filter(R::Reason.is_in(ABNORMAL_REBOOTS))
-        .count(conn)
-        .await?;
-    Ok(crashes + reboots > 0)
+/// A heartbeat's interval, start inclusive and end exclusive.
+struct Span {
+    duration_ms: i64,
+    /// Its end by the device's clock, and by raptor's.
+    time: i64,
+    end: i64,
 }
 
-/// Marks the heartbeats whose interval contains `time`, returning the time per
-/// set that is no longer crash-free.
+impl Span {
+    fn new(time: i64, duration_ms: i64, created_at: i64) -> Self {
+        Self {
+            duration_ms,
+            time,
+            end: Ord::min(time, created_at),
+        }
+    }
+
+    fn of(h: &heartbeat::Model) -> Self {
+        Self::new(h.occurred_at, h.duration_ms, h.created_at)
+    }
+
+    /// Where a report arrives that is in it.
+    fn arrivals(&self) -> std::ops::Range<i64> {
+        self.end - self.duration_ms - GAP_MS..self.end
+    }
+}
+
+/// When the reports of the crashes and fault reboots arrived that belong to the
+/// interval.
+async fn failures<C: ConnectionTrait>(
+    conn: &C,
+    target_id: i64,
+    s: &Span,
+) -> Result<Vec<i64>, AppError> {
+    use {crash_report::Column as C, heartbeat::Column as H, reboot_report::Column as R};
+    let by_time = |time: Expr| {
+        time.clone()
+            .gte(s.time - s.duration_ms)
+            .and(time.lt(s.time))
+    };
+    // Unless its time, or an interval that ended earlier, says otherwise.
+    let by_arrival = |arrived: Expr, time: Expr| {
+        let earlier = counted(target_id)
+            .add(H::OccurredAt.into_expr().gt(arrived.clone()))
+            .add(H::CreatedAt.into_expr().gt(arrived.clone()))
+            .add(H::OccurredAt.lt(s.end).or(H::CreatedAt.lt(s.end)));
+        let other = |which: Condition| {
+            let ids = heartbeat::Entity::find().select_only().column(H::Id);
+            Expr::exists(ids.filter(which).into_query())
+        };
+        let arrivals = s.arrivals();
+        arrived
+            .clone()
+            .gte(arrivals.start)
+            .and(arrived.lt(arrivals.end))
+            .and(other(counted_around(target_id, time)).not())
+            .and(other(earlier).not())
+    };
+    let mut found: Vec<i64> = Vec::new();
+    // Not one query with `or`, so that each uses its index.
+    for which in [
+        by_time(C::OccurredAt.into_expr()),
+        by_arrival(C::CreatedAt.into_expr(), C::OccurredAt.into_expr()),
+    ] {
+        let crashes = crash_report::Entity::find()
+            .select_only()
+            .column(C::CreatedAt)
+            .filter(C::TargetId.eq(target_id))
+            .filter(which);
+        found.extend(crashes.into_tuple::<i64>().all(conn).await?);
+    }
+    for which in [
+        by_time(R::OccurredAt.into_expr()),
+        by_arrival(R::CreatedAt.into_expr(), R::OccurredAt.into_expr()),
+    ] {
+        let reboots = reboot_report::Entity::find()
+            .select_only()
+            .column(R::CreatedAt)
+            .filter(R::TargetId.eq(target_id))
+            .filter(R::Reason.is_in(ABNORMAL_REBOOTS))
+            .filter(which);
+        found.extend(reboots.into_tuple::<i64>().all(conn).await?);
+    }
+    Ok(found)
+}
+
+/// The target's heartbeats that counted for something.
+fn counted(target_id: i64) -> Condition {
+    use heartbeat::Column as H;
+    Condition::all()
+        .add(H::TargetId.eq(target_id))
+        .add(H::CountedMs.gt(0))
+}
+
+/// Those of them with `time` in their interval.
+fn counted_around(target_id: i64, time: impl Into<Expr>) -> Condition {
+    use heartbeat::Column as H;
+    let time = time.into();
+    let start = H::OccurredAt.into_expr().sub(H::DurationMs.into_expr());
+    counted(target_id)
+        .add(H::OccurredAt.into_expr().gt(time.clone()))
+        .add(start.lte(time))
+}
+
+/// Marks the heartbeats that a failure at `time`, reported at `arrived`, belongs
+/// to, returning the time per set that is no longer crash-free.
 pub(super) async fn spoil<C: ConnectionTrait>(
     conn: &C,
     target_id: i64,
     time: i64,
+    arrived: i64,
 ) -> Result<BTreeMap<i64, i64>, AppError> {
     use heartbeat::Column as H;
-    let hit = Condition::all()
-        .add(H::TargetId.eq(target_id))
-        .add(H::Crashed.eq(false))
-        .add(H::OccurredAt.gt(time))
-        .add(
-            H::OccurredAt
-                .into_expr()
-                .sub(H::DurationMs.into_expr())
-                .lte(time),
-        );
-    let rows: Vec<(Option<i64>, i64)> = heartbeat::Entity::find()
-        .select_only()
-        .column(H::DsId)
-        .column(H::CountedMs)
-        .filter(hit.clone())
-        .into_tuple()
+    let mut hit = heartbeat::Entity::find()
+        .filter(counted_around(target_id, time))
         .all(conn)
         .await?;
-    heartbeat::Entity::update_many()
-        .col_expr(H::Crashed, Expr::value(true))
-        .filter(hit)
-        .exec(conn)
+    if hit.is_empty() {
+        // Only there if it was recorded since the report arrived. Otherwise the
+        // next heartbeat finds the report.
+        let since = heartbeat::Entity::find()
+            .filter(counted(target_id))
+            .filter(H::OccurredAt.gt(arrived))
+            .filter(H::CreatedAt.gt(arrived))
+            .all(conn)
+            .await?;
+        let next = since.into_iter().min_by_key(|h| Span::of(h).end);
+        hit.extend(next.filter(|h| Span::of(h).arrivals().contains(&arrived)));
+    }
+    hit.retain(|h| !h.crashed);
+    mark(conn, hit, true).await
+}
+
+/// The heartbeat `id` has taken over the failures that arrived at `arrived`.
+/// Clears the others they arrived in, returning the time per set that is
+/// crash-free again.
+async fn unspoil<C: ConnectionTrait>(
+    conn: &C,
+    target_id: i64,
+    id: i64,
+    arrived: &[i64],
+) -> Result<BTreeMap<i64, i64>, AppError> {
+    use heartbeat::Column as H;
+    let Some(&first) = arrived.iter().min() else {
+        return Ok(BTreeMap::new());
+    };
+    let spoiled = heartbeat::Entity::find()
+        .filter(counted(target_id))
+        .filter(H::Id.ne(id))
+        .filter(H::CreatedAt.gt(first))
+        .filter(H::Crashed.eq(true))
+        .filter(H::Crashes.eq(0))
+        .all(conn)
         .await?;
-    let mut spoiled = BTreeMap::new();
-    for (ds, ms) in rows {
-        if let Some(ds) = ds.filter(|_| ms > 0) {
-            *spoiled.entry(ds).or_default() += ms;
+    let mut free = Vec::new();
+    for h in spoiled {
+        let s = Span::of(&h);
+        if arrived.iter().any(|a| s.arrivals().contains(a))
+            && failures(conn, target_id, &s).await?.is_empty()
+        {
+            free.push(h);
         }
     }
-    Ok(spoiled)
+    mark(conn, free, false).await
+}
+
+/// Sets whether heartbeats are not crash-free, returning their time per set.
+async fn mark<C: ConnectionTrait>(
+    conn: &C,
+    rows: Vec<heartbeat::Model>,
+    crashed: bool,
+) -> Result<BTreeMap<i64, i64>, AppError> {
+    use heartbeat::Column as H;
+    let mut sums = BTreeMap::new();
+    if rows.is_empty() {
+        return Ok(sums);
+    }
+    heartbeat::Entity::update_many()
+        .col_expr(H::Crashed, Expr::value(crashed))
+        .filter(H::Id.is_in(rows.iter().map(|h| h.id)))
+        .exec(conn)
+        .await?;
+    for h in rows {
+        if let Some(ds) = h.ds_id {
+            *sums.entry(ds).or_default() += h.counted_ms;
+        }
+    }
+    Ok(sums)
 }
 
 pub(super) async fn delete_for_target<C: ConnectionTrait>(

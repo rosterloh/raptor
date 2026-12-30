@@ -35,10 +35,21 @@ A heartbeat's interval SHALL NOT be crash-free if its `crashes` is not `0`, or i
 - **WHEN** a crash from the interval before last arrives after both heartbeats
 - **THEN** only the interval it happened in stops being crash-free
 
+### Requirement: Failures with an unusable time
+A crash or fault reboot whose `time` is in no interval that counted SHALL spoil the first interval to end after its report arrived, on raptor's clock, if the report arrived in it or up to 5 minutes before it. Once a heartbeat that has the `time` in its interval counts, the failure SHALL spoil that one and no longer the one it arrived in.
+
+#### Scenario: Failure before the clock is set
+- **WHEN** a device that sends heartbeats reports a watchdog reset with a `time` in 1970 or two days ago, for which there is no heartbeat, and sends its next two heartbeats
+- **THEN** only the interval in which the report arrived is not crash-free
+
+#### Scenario: Crash before its heartbeat
+- **WHEN** a late crash arrives, then the heartbeat for the current hour, and then the held-up one for the hour of the crash
+- **THEN** only the hour of the crash is not crash-free
+
 ## MODIFIED Requirements
 
 ### Requirement: Uptime from device contacts
-While `[diagnostics]` is enabled, the time between two contacts of a target SHALL count as uptime of its installed set if it is at most 3 of the polling intervals it was told, and SHALL count as nothing otherwise. Contacts are polls, attribute uploads, crash and reboot reports, and the feedback that marks a set installed. Contacts SHALL count for nothing from a target's heartbeat until 3 intervals after it arrived, where an interval is the heartbeat's duration but at least an hour.
+While `[diagnostics]` is enabled, the time between two contacts of a target SHALL count as uptime of its installed set if it is at most 3 of the polling intervals it was told, and SHALL count as nothing otherwise. Contacts are polls, attribute uploads, crash and reboot reports, and the feedback that marks a set installed. Contacts SHALL count for nothing from a target's heartbeat until 3 intervals after it arrived, where an interval is the heartbeat's duration but at least 1 hour and at most 4.
 
 #### Scenario: Offline device
 - **WHEN** a device told to poll every 5 minutes polls after 14 minutes and then after 16
@@ -52,8 +63,12 @@ While `[diagnostics]` is enabled, the time between two contacts of a target SHAL
 - **WHEN** a device that sent hourly heartbeats stops, and goes on polling
 - **THEN** its polls count again 3 hours after the last heartbeat arrived
 
+#### Scenario: Agent removed after a long heartbeat
+- **WHEN** a device sends one heartbeat of 24 hours and from then on only polls
+- **THEN** its polls count again 12 hours after the heartbeat arrived
+
 ### Requirement: Set health endpoint
-`GET /rest/v1/distributionsets/{id}/health` SHALL return the crash count, abnormal reboots, affected targets, operational and crash-free hours, how many of the operational hours are measured by heartbeats and how many estimated from contacts, and when counting began, to every role. The percentage SHALL be omitted while there is no uptime. The console SHALL label the figure as estimated and show when counting began.
+`GET /rest/v1/distributionsets/{id}/health` SHALL return the crash count, abnormal reboots, affected targets, operational and crash-free hours, how many of the operational hours are measured by heartbeats and how many estimated from contacts, and the start of the earliest time counted, to every role. The percentage SHALL be omitted while there is no uptime. The console SHALL label the figure as estimated and show when counting began.
 
 #### Scenario: No uptime yet
 - **WHEN** no device has run the set since tracking began
@@ -62,3 +77,7 @@ While `[diagnostics]` is enabled, the time between two contacts of a target SHAL
 #### Scenario: Mixed fleet
 - **WHEN** one target on the set sent heartbeats for 2 hours and another polled for 1
 - **THEN** the response has 3 operational, 2 measured and 1 estimated hours
+
+#### Scenario: Heartbeats from before the first poll
+- **WHEN** a target polls first and then sends its heartbeats of the past week
+- **THEN** `since` is the start of the earliest of them

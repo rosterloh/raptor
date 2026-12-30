@@ -286,7 +286,7 @@ groups without one.
   "estimatedHours": 104.5,            // the part from contacts
   "crashFreeHours": 1190.25,
   "crashFreePercent": 98.81,          // omitted until there is uptime
-  "since": 1700000000000              // when counting began; omitted before
+  "since": 1700000000000              // start of the earliest time counted; omitted before
 }
 ```
 

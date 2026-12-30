@@ -34,6 +34,9 @@ const GAPS: i64 = 3;
 /// between two of them: a shutdown sends one early.
 const MISSED: i64 = 3;
 const HEARTBEAT_MS: i64 = HOUR_MS;
+/// The most time between two that is waited for: a first heartbeat, or one after
+/// an outage, can cover a day.
+const HEARTBEAT_MAX_MS: i64 = 4 * HOUR_MS;
 /// A heartbeat from longer ago counts for nothing: either it says little about
 /// today, or the device's clock was not set. raptord keeps reports as long.
 const LATE_MS: i64 = 30 * 24 * HOUR_MS;
@@ -60,13 +63,18 @@ pub enum Contact {
     /// It is up. A poll also carries the interval it was just told.
     Alive(Option<Duration>),
     /// It crashed while running the set `on`, which may be one it has not
-    /// reported installed yet. `time` is the device's own.
-    Crash { on: Option<i64>, time: i64 },
+    /// reported installed yet. `time` is the device's own, `arrived` raptor's.
+    Crash {
+        on: Option<i64>,
+        time: i64,
+        arrived: i64,
+    },
     /// It rebooted, for a fault of the set `on` if `abnormal`.
     Reboot {
         abnormal: bool,
         on: Option<i64>,
         time: i64,
+        arrived: i64,
     },
 }
 
@@ -186,6 +194,12 @@ impl Spans {
         to - from - self.0.iter().map(taken).sum::<i64>()
     }
 
+    /// The first moment from `at` on that is not counted yet.
+    fn first_free(&self, at: i64) -> i64 {
+        let within = |at, &(a, b): &(i64, i64)| if a <= at { Ord::max(at, b) } else { at };
+        self.0.iter().fold(at, within)
+    }
+
     /// Counts `from..to`, and forgets what is too old for a heartbeat to ask.
     fn add(&mut self, mut from: i64, mut to: i64, now: i64) {
         self.0.retain(|&(a, b)| {
@@ -299,17 +313,18 @@ async fn try_track(
     }
     let mut event = ds_health::ActiveModel::default();
     let (failed, failed_at) = match what {
-        Contact::Crash { on, time } => {
+        Contact::Crash { on, time, arrived } => {
             event.crashes = Set(1);
-            (on, Some(time))
+            (on, Some((time, arrived)))
         }
         Contact::Reboot {
             abnormal: true,
             on,
             time,
+            arrived,
         } => {
             event.abnormal_reboots = Set(1);
-            (on, Some(time))
+            (on, Some((time, arrived)))
         }
         _ => (None, None),
     };
@@ -344,13 +359,9 @@ async fn try_track(
     if let Some(ds) = failed {
         add_health(&txn, ds, target_id, now, event).await?;
     }
-    if let Some(time) = failed_at {
-        for (ds, crashed) in heartbeat::spoil(&txn, target_id, time).await? {
-            let row = ds_health::ActiveModel {
-                crashed_ms: Set(crashed),
-                ..Default::default()
-            };
-            add_health(&txn, ds, target_id, now, row).await?;
+    if let Some((time, arrived)) = failed_at {
+        for (ds, crashed) in heartbeat::spoil(&txn, target_id, time, arrived).await? {
+            add_crashed(&txn, ds, target_id, crashed).await?;
         }
     }
     txn.commit().await?;
@@ -408,6 +419,7 @@ pub(super) async fn measure(
     clock.skip(now);
     let mut counted = Spans::parse(&row.counted)?;
     let mut ms = 0;
+    let since = counted.first_free(from);
     if m.ds_id.is_some() {
         ms = counted.free(from, to);
         counted.add(from, to, now);
@@ -415,7 +427,7 @@ pub(super) async fn measure(
     if row.ds_id != installed {
         clock.change_set();
     }
-    let until = now + MISSED * Ord::max(m.duration_ms, HEARTBEAT_MS);
+    let until = now + MISSED * m.duration_ms.clamp(HEARTBEAT_MS, HEARTBEAT_MAX_MS);
     let until = Ord::max(row.measured_until, until);
     if update_uptime(txn, row, installed, &clock, &counted, until).await? == 0 {
         return Err(AppError::NotFound("target"));
@@ -430,7 +442,7 @@ pub(super) async fn measure(
             crashed_ms: Set(if m.crashed { ms } else { 0 }),
             ..Default::default()
         };
-        add_health(txn, ds, row.target_id, from, credit).await?;
+        add_health(txn, ds, row.target_id, since, credit).await?;
     }
     Ok(ms)
 }
@@ -491,8 +503,22 @@ async fn insert_uptime<C: ConnectionTrait>(
     Ok(stmt.exec_without_returning(conn).await?)
 }
 
+/// Changes how much of the pair's uptime is not crash-free.
+pub(super) async fn add_crashed<C: ConnectionTrait>(
+    conn: &C,
+    ds_id: i64,
+    target_id: i64,
+    ms: i64,
+) -> Result<(), AppError> {
+    let row = ds_health::ActiveModel {
+        crashed_ms: Set(ms),
+        ..Default::default()
+    };
+    add_health(conn, ds_id, target_id, now_ms(), row).await
+}
+
 /// Adds the values set on `add` to the pair's row, starting it at `since` if
-/// needed.
+/// needed. Uptime from before the row's own `since` moves that back.
 async fn add_health<C: ConnectionTrait>(
     conn: &C,
     ds_id: i64,
@@ -512,6 +538,8 @@ async fn add_health<C: ConnectionTrait>(
         since: Set(since),
         ..Default::default()
     };
+    let old = |c: H| Expr::col((ds_health::Entity, c));
+    let new = |c: H| Expr::col((sea_orm::sea_query::Alias::new("excluded"), c));
     let mut merge = OnConflict::columns([H::Tenant, H::DsId, H::TargetId]);
     for c in [
         H::UptimeMs,
@@ -520,9 +548,12 @@ async fn add_health<C: ConnectionTrait>(
         H::Crashes,
         H::AbnormalReboots,
     ] {
-        let new = Expr::col((sea_orm::sea_query::Alias::new("excluded"), c));
-        merge.value(c, Expr::col((ds_health::Entity, c)).add(new));
+        merge.value(c, old(c).add(new(c)));
     }
+    let earlier = new(H::UptimeMs).gt(0).and(new(H::Since).lt(old(H::Since)));
+    // Not `min`: it is `least` on Postgres.
+    let since = Expr::case(earlier, new(H::Since)).finally(old(H::Since));
+    merge.value(H::Since, since);
     ds_health::Entity::insert(row)
         .on_conflict(merge)
         .exec_without_returning(conn)
@@ -673,6 +704,8 @@ mod tests {
         s.add(30, 40, 0);
         assert_eq!((s.free(10, 20), s.free(12, 18)), (0, 0));
         assert_eq!((s.free(0, 50), s.free(15, 35)), (30, 10));
+        assert_eq!((s.first_free(5), s.first_free(10)), (5, 20));
+        assert_eq!((s.first_free(20), s.first_free(35)), (20, 40));
         // In between, touching both.
         s.add(20, 30, 0);
         assert_eq!(s, Spans(vec![(10, 40)]));

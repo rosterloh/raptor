@@ -9,7 +9,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use raptor::domain::diagnostics::run_sweep;
-use raptor::entity::{distribution_set, ds_health, heartbeat, target_uptime};
+use raptor::entity::{
+    crash_report, distribution_set, ds_health, heartbeat, reboot_report, target_uptime,
+};
 use raptor::state::AppState;
 use raptor::util::now_ms;
 use sea_orm::sea_query::{Expr, ExprTrait};
@@ -88,7 +90,8 @@ async fn poll(app: &Router, st: &AppState, cid: &str) {
 
 /// Lets `min` minutes pass, by moving everything raptor knows into the past.
 async fn pass(st: &AppState, min: i64) {
-    use {heartbeat::Column as H, target_uptime::Column as U};
+    use {crash_report::Column as C, heartbeat::Column as H};
+    use {reboot_report::Column as R, target_uptime::Column as U};
     let ms = min * MIN;
     for r in target_uptime::Entity::find().all(&st.db).await.unwrap() {
         let spans: Vec<(i64, i64)> = serde_json::from_str(&r.counted).unwrap();
@@ -105,6 +108,18 @@ async fn pass(st: &AppState, min: i64) {
     heartbeat::Entity::update_many()
         .col_expr(H::OccurredAt, H::OccurredAt.into_expr().sub(ms))
         .col_expr(H::CreatedAt, H::CreatedAt.into_expr().sub(ms))
+        .exec(&st.db)
+        .await
+        .unwrap();
+    crash_report::Entity::update_many()
+        .col_expr(C::OccurredAt, C::OccurredAt.into_expr().sub(ms))
+        .col_expr(C::CreatedAt, C::CreatedAt.into_expr().sub(ms))
+        .exec(&st.db)
+        .await
+        .unwrap();
+    reboot_report::Entity::update_many()
+        .col_expr(R::OccurredAt, R::OccurredAt.into_expr().sub(ms))
+        .col_expr(R::CreatedAt, R::CreatedAt.into_expr().sub(ms))
         .exec(&st.db)
         .await
         .unwrap();
@@ -420,6 +435,126 @@ async fn a_failure_spoils_the_interval_it_happened_in() {
         (&v["crashCount"], &v["abnormalReboots"]),
         (&json!(1), &json!(3))
     );
+}
+
+/// Before NTP sync, a board without an RTC reports 1970 or the time it saved
+/// last. The failure then counts where its report arrived, and only there.
+#[tokio::test]
+async fn a_failure_with_an_unusable_time_spoils_the_interval_it_arrived_in() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    for (i, (kind, unset, wait)) in [
+        // The report comes half an hour before the next heartbeat...
+        ("crash", true, 30),
+        ("crash", false, 30),
+        ("reboot", true, 30),
+        ("reboot", false, 30),
+        // ...or right after one.
+        ("crash", true, 0),
+        ("crash", false, 0),
+        ("reboot", true, 0),
+        ("reboot", false, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cid = &format!("dev-{i}");
+        let case = format!("{kind}, unset: {unset}, after {wait} min");
+        let ds = device(&app, &st, cid).await;
+        send(&app, cid, beat(1, now_ms(), 60)).await;
+        pass(&st, wait).await;
+        let time = if unset { HOUR } else { now_ms() - 2 * DAY };
+        match kind {
+            "crash" => crash(&app, cid, time).await,
+            _ => reboot(&app, cid, "hardware_watchdog", time).await,
+        }
+        pass(&st, 60 - wait).await;
+        send(&app, cid, beat(2, now_ms(), 60)).await;
+        println!("{case}");
+        assert_health(&app, ds, 120.0, 0.0, 60.0).await;
+        pass(&st, 60).await;
+        send(&app, cid, beat(3, now_ms(), 60)).await;
+        assert_health(&app, ds, 180.0, 0.0, 120.0).await;
+    }
+}
+
+/// The heartbeat can be recorded between a report's arrival and its turn.
+#[tokio::test]
+async fn a_failure_finds_the_interval_it_arrived_in_already_there() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    let ds = device(&app, &st, "dev-1").await;
+    send(&app, "dev-1", beat(1, now_ms(), 60)).await;
+    // As if the report had arrived 10 minutes before the heartbeat.
+    pass(&st, -10).await;
+    crash(&app, "dev-1", HOUR).await;
+    assert_health(&app, ds, 60.0, 0.0, 0.0).await;
+    reboot(&app, "dev-1", "kernel_panic", HOUR).await;
+    assert_health(&app, ds, 60.0, 0.0, 0.0).await;
+}
+
+/// Until the heartbeat it belongs to is there, a late crash looks like one with
+/// a wrong time.
+#[tokio::test]
+async fn a_late_crash_moves_to_its_own_interval() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    let ds = device(&app, &st, "dev-1").await;
+    crash(&app, "dev-1", now_ms() - 10 * HOUR).await;
+    pass(&st, 60).await;
+    let now = now_ms();
+    send(&app, "dev-1", beat(1, now, 90)).await;
+    assert_health(&app, ds, 90.0, 0.0, 0.0).await;
+    // Not this one,
+    send(&app, "dev-1", beat(2, now - 5 * HOUR, 30)).await;
+    assert_health(&app, ds, 120.0, 0.0, 30.0).await;
+    // but this one.
+    send(&app, "dev-1", beat(3, now - 11 * HOUR + 10 * MIN, 20)).await;
+    assert_health(&app, ds, 140.0, 0.0, 120.0).await;
+
+    // An interval with another failure stays spoiled.
+    let ds = device(&app, &st, "dev-2").await;
+    crash(&app, "dev-2", now_ms() - 10 * HOUR).await;
+    reboot(&app, "dev-2", "kernel_panic", HOUR).await;
+    pass(&st, 60).await;
+    let now = now_ms();
+    send(&app, "dev-2", beat(1, now, 90)).await;
+    send(&app, "dev-2", beat(3, now - 11 * HOUR + 10 * MIN, 20)).await;
+    assert_health(&app, ds, 110.0, 0.0, 0.0).await;
+}
+
+/// The longest interval, as an agent may send first on a device that has been up
+/// for long, must not hold up the estimate for days.
+#[tokio::test]
+async fn polls_count_again_hours_after_a_day_long_heartbeat() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    let ds = device(&app, &st, "dev-1").await;
+    let day = 24.0 * 60.0;
+    send(&app, "dev-1", beat(1, now_ms(), 24 * 60)).await;
+    pass(&st, 11 * 60).await;
+    poll(&app, &st, "dev-1").await;
+    poll_for(&app, &st, "dev-1", 50).await;
+    assert_health(&app, ds, day, 0.0, day).await;
+    poll_for(&app, &st, "dev-1", 70).await;
+    // Including the 10 minutes before the first poll that counts.
+    assert_health(&app, ds, day, 70.0, day + 70.0).await;
+}
+
+#[tokio::test]
+async fn since_is_the_start_of_the_earliest_counted_heartbeat() {
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    let ds = device(&app, &st, "dev-1").await;
+    let since = async || health(&app, ds).await["since"].as_i64().unwrap();
+    let now = now_ms();
+    poll(&app, &st, "dev-1").await;
+    assert!(since().await >= now);
+    for i in 0..7 * 24 {
+        send(&app, "dev-1", beat(i, now - i64::from(i) * HOUR, 60)).await;
+    }
+    assert_eq!(since().await, now - 7 * DAY);
+    // Neither a later one, nor time that isn't counted.
+    pass(&st, 60).await;
+    send(&app, "dev-1", beat(200, now_ms(), 60)).await;
+    send(&app, "dev-1", beat(201, HOUR, 60)).await;
+    crash(&app, "dev-1", now - 20 * DAY).await;
+    assert_eq!(since().await, now - 7 * DAY);
 }
 
 /// Without a usable time raptor can't tell what the interval overlaps.

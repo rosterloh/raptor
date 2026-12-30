@@ -46,6 +46,22 @@ enum Target {
     Id,
 }
 
+#[derive(DeriveIden)]
+enum CrashReport {
+    Table,
+    TargetId,
+    OccurredAt,
+    CreatedAt,
+}
+
+#[derive(DeriveIden)]
+enum RebootReport {
+    Table,
+    TargetId,
+    OccurredAt,
+    CreatedAt,
+}
+
 fn big(c: impl IntoIden) -> ColumnDef {
     ColumnDef::new(c).big_integer().not_null().to_owned()
 }
@@ -112,6 +128,32 @@ impl MigrationTrait for Migration {
                 .table(Heartbeat::Table)
                 .col(Heartbeat::DsId)
                 .to_owned(),
+            // The failures in an interval, by either time, looked up while holding
+            // the target's row.
+            Index::create()
+                .name("crash_report_target_occurred")
+                .table(CrashReport::Table)
+                .col(CrashReport::TargetId)
+                .col(CrashReport::OccurredAt)
+                .to_owned(),
+            Index::create()
+                .name("crash_report_target_created")
+                .table(CrashReport::Table)
+                .col(CrashReport::TargetId)
+                .col(CrashReport::CreatedAt)
+                .to_owned(),
+            Index::create()
+                .name("reboot_report_target_occurred")
+                .table(RebootReport::Table)
+                .col(RebootReport::TargetId)
+                .col(RebootReport::OccurredAt)
+                .to_owned(),
+            Index::create()
+                .name("reboot_report_target_created")
+                .table(RebootReport::Table)
+                .col(RebootReport::TargetId)
+                .col(RebootReport::CreatedAt)
+                .to_owned(),
         ] {
             m.create_index(index).await?;
         }
@@ -149,6 +191,27 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for (name, table) in [
+            (
+                "reboot_report_target_created",
+                RebootReport::Table.into_table_ref(),
+            ),
+            (
+                "reboot_report_target_occurred",
+                RebootReport::Table.into_table_ref(),
+            ),
+            (
+                "crash_report_target_created",
+                CrashReport::Table.into_table_ref(),
+            ),
+            (
+                "crash_report_target_occurred",
+                CrashReport::Table.into_table_ref(),
+            ),
+        ] {
+            m.drop_index(Index::drop().name(name).table(table).to_owned())
+                .await?;
+        }
         m.alter_table(
             Table::alter()
                 .table(DsHealth::Table)
