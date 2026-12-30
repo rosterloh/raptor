@@ -1,9 +1,11 @@
-//! Crash and reboot reports (`/rest/v1/targets/{id}/crashes` and `/reboots`),
+//! Crash and reboot reports and heartbeats (`/rest/v1/targets/{id}/crashes`,
+//! `/reboots` and `/heartbeats`),
 //! crash groups and set health: raptor extensions with no hawkBit equivalent.
 
 use crate::distribution_sets::DsRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Answer to a device's `POST /{tenant}/diag/v1/{controllerId}/...`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -74,6 +76,33 @@ pub struct RebootReportRest {
     pub created_at: i64,
 }
 
+/// A device's account of an interval it was up.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatRest {
+    pub id: i64,
+    pub boot_id: String,
+    /// End of the interval on the device's clock, epoch millis.
+    pub time: i64,
+    /// How long the device was up in the interval.
+    pub duration_ms: i64,
+    /// Time since boot at `time`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub uptime_ms: Option<i64>,
+    /// The version the device reported.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub software_version: Option<String>,
+    /// The set the interval counts for.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub distribution_set_id: Option<i64>,
+    /// Crashes the device saw in the interval, reported or not.
+    pub crashes: i64,
+    #[serde(default)]
+    pub metrics: BTreeMap<String, f64>,
+    /// When raptor received the heartbeat, epoch millis.
+    pub created_at: i64,
+}
+
 /// Crashes with the same signature (`/rest/v1/crashgroups`). The totals include
 /// reports retention has since deleted.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -98,8 +127,8 @@ pub struct CrashGroupRest {
     pub links: Value,
 }
 
-/// `GET /rest/v1/distributionsets/{id}/health`. Hours are an estimate from
-/// when devices contacted raptor.
+/// `GET /rest/v1/distributionsets/{id}/health`. Hours are measured by heartbeats
+/// where devices send them, otherwise estimated from when they contact raptor.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DsHealthRest {
@@ -108,7 +137,12 @@ pub struct DsHealthRest {
     pub abnormal_reboots: i64,
     /// Targets with a crash or an abnormal reboot on this set.
     pub affected_targets: i64,
+    /// `measured_hours` and `estimated_hours` together.
     pub operational_hours: f64,
+    #[serde(default)]
+    pub measured_hours: f64,
+    #[serde(default)]
+    pub estimated_hours: f64,
     pub crash_free_hours: f64,
     /// `None` until some uptime is recorded.
     #[serde(skip_serializing_if = "Option::is_none", default)]

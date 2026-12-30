@@ -15,7 +15,7 @@ raptor/
 │       ├── config.rs         # TOML + RAPTOR_* env overrides
 │       ├── api/
 │       │   ├── ddi/          # /{tenant}/controller/v1/... device handlers
-│       │   ├── diag.rs       # /{tenant}/diag/v1/... crash and reboot reports
+│       │   ├── diag.rs       # /{tenant}/diag/v1/... crash, reboot and heartbeat reports
 │       │   └── mgmt/         # /rest/v1/... operator handlers
 │       ├── domain/           # deployment state machine, rollouts, auto-assign
 │       ├── entity/           # SeaORM entities

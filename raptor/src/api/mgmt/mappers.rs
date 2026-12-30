@@ -254,9 +254,26 @@ pub fn ds_health_rest(t: &crate::domain::health::Totals) -> raptor_api_types::Ds
         abnormal_reboots: t.abnormal_reboots,
         affected_targets: t.affected_targets,
         operational_hours: hours(t.uptime_ms),
+        measured_hours: hours(t.measured_ms),
+        estimated_hours: hours(t.uptime_ms - t.measured_ms),
         crash_free_hours: hours(free),
         crash_free_percent: (t.uptime_ms > 0).then_some(100.0 * free as f64 / t.uptime_ms as f64),
         since: t.since,
+    }
+}
+
+pub fn heartbeat_rest(r: &crate::entity::heartbeat::Model) -> raptor_api_types::HeartbeatRest {
+    raptor_api_types::HeartbeatRest {
+        id: r.id,
+        boot_id: r.boot_id.clone(),
+        time: r.occurred_at,
+        duration_ms: r.duration_ms,
+        uptime_ms: r.uptime_ms,
+        software_version: r.software_version.clone(),
+        distribution_set_id: r.ds_id,
+        crashes: r.crashes,
+        metrics: serde_json::from_str(&r.metrics).unwrap_or_default(),
+        created_at: r.created_at,
     }
 }
 

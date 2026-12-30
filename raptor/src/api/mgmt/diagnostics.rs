@@ -1,14 +1,15 @@
-//! A target's crash and reboot reports (`/rest/v1/targets/{cid}/crashes` and
-//! `/reboots`), a raptor extension. Served whether or not `[diagnostics]` is
+//! A target's crash and reboot reports and heartbeats
+//! (`/rest/v1/targets/{cid}/crashes`, `/reboots` and `/heartbeats`), a raptor
+//! extension. Served whether or not `[diagnostics]` is
 //! enabled, so reports stay readable after ingest is turned off.
 
 use super::MgmtBase;
-use super::mappers::{crash_report_rest, reboot_report_rest};
+use super::mappers::{crash_report_rest, heartbeat_rest, reboot_report_rest};
 use super::targets::find_by_cid;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
 use crate::domain::diagnostics::{COREDUMP, stacktrace_blob};
-use crate::entity::{crash_report, reboot_report};
+use crate::entity::{crash_report, heartbeat, reboot_report};
 use crate::error::AppError;
 use crate::state::AppState;
 use axum::Json;
@@ -18,7 +19,7 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::header;
 use axum::response::Response;
 use axum::routing::get;
-use raptor_api_types::{CrashReportRest, RebootReportRest};
+use raptor_api_types::{CrashReportRest, HeartbeatRest, RebootReportRest};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Select};
 
 pub fn routes() -> Router<AppState> {
@@ -34,6 +35,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/rest/v1/targets/{cid}/crashes/{crash_id}/log", get(log))
         .route("/rest/v1/targets/{cid}/reboots", get(reboots))
+        .route("/rest/v1/targets/{cid}/heartbeats", get(heartbeats))
 }
 
 pub(super) fn crash_column(f: &str) -> Option<crash_report::Column> {
@@ -60,6 +62,22 @@ fn reboot_column(f: &str) -> Option<reboot_report::Column> {
         "bootId" => C::BootId,
         "time" => C::OccurredAt,
         "softwareVersion" => C::SoftwareVersion,
+        "createdAt" => C::CreatedAt,
+        _ => return None,
+    })
+}
+
+fn heartbeat_column(f: &str) -> Option<heartbeat::Column> {
+    use heartbeat::Column as C;
+    Some(match f {
+        "id" => C::Id,
+        "bootId" => C::BootId,
+        "time" => C::OccurredAt,
+        "durationMs" => C::DurationMs,
+        "uptimeMs" => C::UptimeMs,
+        "softwareVersion" => C::SoftwareVersion,
+        "distributionSetId" => C::DsId,
+        "crashes" => C::Crashes,
         "createdAt" => C::CreatedAt,
         _ => return None,
     })
@@ -111,6 +129,21 @@ async fn reboots(
     let (rows, total) = page(&st.db, sel, &p).await?;
     Ok(Json(Paged::new(
         rows.iter().map(reboot_report_rest).collect(),
+        total,
+    )))
+}
+
+async fn heartbeats(
+    State(st): State<AppState>,
+    Path(cid): Path<String>,
+    Query(p): Query<ListParams>,
+) -> Result<Json<Paged<HeartbeatRest>>, AppError> {
+    let t = find_by_cid(&st.db, &cid).await?;
+    let sel = heartbeat::Entity::find().filter(heartbeat::Column::TargetId.eq(t.id));
+    let sel = filtered(sel, &p, &heartbeat_column, heartbeat::Column::Id)?;
+    let (rows, total) = page(&st.db, sel, &p).await?;
+    Ok(Json(Paged::new(
+        rows.iter().map(heartbeat_rest).collect(),
         total,
     )))
 }

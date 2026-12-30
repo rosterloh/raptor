@@ -14,6 +14,7 @@ pub mod deployment;
 pub mod diagnostics;
 pub mod distribution_set;
 pub mod health;
+pub mod heartbeat;
 pub mod maintenance;
 pub mod mcuboot;
 pub mod quota;

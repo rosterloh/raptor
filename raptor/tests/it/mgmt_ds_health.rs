@@ -70,7 +70,8 @@ async fn counts_polled_time_and_no_percentage_before_it() {
     let ds = create_ds(&app, "idle").await;
     let empty = json!({
         "crashCount": 0, "abnormalReboots": 0, "affectedTargets": 0,
-        "operationalHours": 0.0, "crashFreeHours": 0.0
+        "operationalHours": 0.0, "crashFreeHours": 0.0,
+        "measuredHours": 0.0, "estimatedHours": 0.0
     });
     assert_eq!(health(&app, ds).await, empty);
     let gone = req("GET", "/rest/v1/distributionsets/9999/health", None);

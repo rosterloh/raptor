@@ -5,6 +5,7 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database, EntityTrait};
 const AUTO_ASSIGNMENT: &str = "m20261215_000001_auto_assignment";
 const REPORT_ID: &str = "m20261227_000001_report_id";
 const CRASH_STACKTRACE: &str = "m20261228_000001_crash_stacktrace";
+const HEARTBEAT: &str = "m20261230_000001_heartbeat";
 
 /// How many migrations run before the one called `name`.
 fn before(name: &str) -> u32 {
@@ -277,6 +278,41 @@ async fn crash_stacktrace_migration_keeps_existing_reports() {
         let r = &rows[0];
         assert_eq!((rows.len(), r.attachment_size), (1, 9));
         assert_eq!((&r.stacktrace_sha256, r.stacktrace_size), (&None, 0));
+        Migrator::down(&db, Some(undo)).await.unwrap();
+    }
+}
+
+/// What the estimate counted before the migration can't be counted again by a
+/// heartbeat, and reads as estimated.
+#[tokio::test]
+async fn heartbeat_migration_keeps_counted_time() {
+    use raptor::entity::{ds_health, target_uptime};
+    use sea_orm::ConnectionTrait;
+
+    let db = crate::common::fresh_db().await;
+    Migrator::up(&db, Some(before(HEARTBEAT))).await.unwrap();
+    for sql in [
+        "INSERT INTO target (id, controller_id, name, security_token, update_status, \
+         created_at, updated_at) VALUES (1, 'dev-1', 'dev-1', 't', 'registered', 0, 0)",
+        "INSERT INTO target_uptime (target_id, last_contact, max_gap_ms, hour, hour_ms, \
+         hour_crashed, version) VALUES (1, 1700000000000, 1, 0, 0, false, 0)",
+        "INSERT INTO ds_health (ds_id, target_id, uptime_ms, crashed_ms, crashes, \
+         abnormal_reboots, since) VALUES (1, 1, 60000, 0, 0, 0, 5)",
+    ] {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    let undo = Migrator::migrations().len() as u32 - before(HEARTBEAT);
+    for _ in 0..2 {
+        Migrator::up(&db, None).await.unwrap();
+        let up = target_uptime::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(up.counted, "[[0,1700000000000]]");
+        assert_eq!(up.measured_until, 0);
+        let health = ds_health::Entity::find().one(&db).await.unwrap().unwrap();
+        assert_eq!((health.uptime_ms, health.measured_ms), (60000, 0));
         Migrator::down(&db, Some(undo)).await.unwrap();
     }
 }

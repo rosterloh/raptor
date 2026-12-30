@@ -61,6 +61,7 @@ username, is `409`. Deleting, disabling or demoting your own account is `400`.
 | `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/stacktrace` | download the stacktrace; admin only |
 | `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/log` | download the log tail; admin only |
 | `GET` | `/rest/v1/targets/{cid}/reboots` | reboot reports |
+| `GET` | `/rest/v1/targets/{cid}/heartbeats` | heartbeats |
 | `POST` / `GET` | `/rest/v1/targets/{cid}/metadata` | create (JSON array) / list metadata |
 
 | `GET` / `PUT` / `DELETE` | `/rest/v1/targets/{cid}/metadata/{key}` | get / update / delete one entry |
@@ -182,9 +183,27 @@ has since been deleted. It is the installed set, or the one being installed if
 normally at once. A reboot has `id`, `reason`, `bootId`, `time`,
 `createdAt` and, if the device sent it, `softwareVersion`.
 
-Both lists are newest first unless `sort` says otherwise. `q` and `sort` take
+```jsonc
+// one entry of GET /rest/v1/targets/device-42/heartbeats
+{
+  "id": 91,
+  "bootId": "5f0c",
+  "time": 1700000000000,              // end of the interval on the device's clock
+  "durationMs": 3600000,              // how long the device was up in it
+  "uptimeMs": 86400000,               // time since boot, if sent
+  "softwareVersion": "1.4.0",         // if sent
+  "distributionSetId": 7,             // the set it counts for
+  "crashes": 0,                       // as the device counted them
+  "metrics": { "memory_used_pct": 41.5 },
+  "createdAt": 1700000001000
+}
+```
+
+The lists are newest first unless `sort` says otherwise. `q` and `sort` take
 `id`, `bootId`, `time`, `softwareVersion` and `createdAt`; crashes add `program`,
-`signal`, `distributionSetId` and `attachmentType`, and reboots add `reason`.
+`signal`, `distributionSetId` and `attachmentType`, reboots add `reason`, and heartbeats
+`durationMs`, `uptimeMs`, `distributionSetId` and `crashes`. Metrics can't be
+filtered on.
 
 A core is `application/gzip` named `crash-{id}.core.gz`, a stacktrace
 `application/json` named `crash-{id}.json`. All downloads need the `admin` role,
@@ -250,7 +269,7 @@ groups without one.
 | `GET` | `/rest/v1/distributionsets/{id}/autoAssignments` | its auto-assignments (paging/sort/FIQL) |
 | `GET` | `/rest/v1/distributionsets/{id}/autoAssignTargetFilters` | target filters whose auto-assignment uses it (deprecated in hawkBit 1.2) |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/assignedSM` | add / list modules |
-| `GET` | `/rest/v1/distributionsets/{id}/health` | crashes and estimated crash-free hours ([raptor extension](#set-health-raptor-extension)) |
+| `GET` | `/rest/v1/distributionsets/{id}/health` | crashes and crash-free hours ([raptor extension](#set-health-raptor-extension)) |
 | `POST` / `GET` | `/rest/v1/distributionsets/{id}/metadata` | create (JSON array) / list metadata |
 | `GET` / `PUT` / `DELETE` | `/rest/v1/distributionsets/{id}/metadata/{key}` | get / update / delete one entry |
 
@@ -263,14 +282,17 @@ groups without one.
   "abnormalReboots": 3,               // watchdog, kernel panic and other faults
   "affectedTargets": 6,               // with either of the two
   "operationalHours": 1204.5,
+  "measuredHours": 1100.0,            // the part from heartbeats
+  "estimatedHours": 104.5,            // the part from contacts
   "crashFreeHours": 1190.25,
   "crashFreePercent": 98.81,          // omitted until there is uptime
   "since": 1700000000000              // when counting began; omitted before
 }
 ```
 
-The hours are **estimated** from when devices contact raptor. How, and where that
-is off, is in
+The hours are measured for devices that send
+[heartbeats](ddi-api.md#heartbeat-body) and **estimated** for others, from when
+they contact raptor. How, and where that is off, is in
 [Crash-free hours](../guides/diagnostics.md#crash-free-hours). The totals cover
 everything since `since`, whatever `retention_days` is. Both roles can read them.
 

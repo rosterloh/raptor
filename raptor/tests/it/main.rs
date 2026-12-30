@@ -12,6 +12,7 @@ mod ddi_diagnostics;
 mod ddi_diagnostics_retry;
 mod ddi_download;
 mod ddi_feedback;
+mod ddi_heartbeats;
 mod ddi_polling;
 mod ddi_root;
 mod ddi_version_check;

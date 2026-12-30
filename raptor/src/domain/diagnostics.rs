@@ -1,6 +1,7 @@
 //! Device diagnostics (#191): validating and recording crash and reboot
-//! reports, the hourly crash limit, and the sweep that expires both. Grouping
-//! is in [`super::crash_group`], uptime in [`super::health`].
+//! reports, the hourly limits, and the sweep that expires reports. Grouping is in
+//! [`super::crash_group`], uptime in [`super::health`] and heartbeats in
+//! [`super::heartbeat`].
 //!
 //! A device may give a report an id and send it again until it gets an answer:
 //! a repeat is answered from the first report and changes nothing (#266).
@@ -13,7 +14,7 @@ use crate::domain::deployment::active_action;
 use crate::domain::health::{ABNORMAL_REBOOTS, Contact, contact};
 use crate::domain::quota::assert_quota;
 use crate::domain::{crash_group, health};
-use crate::entity::{crash_report, distribution_set, reboot_report, target};
+use crate::entity::{crash_report, distribution_set, heartbeat, reboot_report, target};
 use crate::error::AppError;
 use crate::state::AppState;
 use crate::storage::StoredArtifact;
@@ -21,7 +22,7 @@ use crate::util::now_ms;
 use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, SqlErr,
+    QueryFilter, QueryOrder, QuerySelect, Select, SqlErr,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -61,9 +62,9 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 /// Rows per statement in the sweep, bounding its `IN (...)` lists.
 const BATCH: u64 = 1000;
 
-const BOOT_ID_MAX: usize = 64;
+pub(super) const BOOT_ID_MAX: usize = 64;
 const PROGRAM_MAX: usize = 256;
-const VERSION_MAX: usize = 128;
+pub(super) const VERSION_MAX: usize = 128;
 const BUILD_IDS_MAX: usize = 512;
 /// Hex digits; a GNU build-id is usually 40 (SHA-1).
 const BUILD_ID_LEN_MAX: usize = 64;
@@ -146,7 +147,7 @@ impl RebootBody {
 }
 
 /// A hyphenated UUID, lowercased so that its case doesn't matter.
-fn report_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(super) fn report_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let Some(id) = Option::<String>::deserialize(d)? else {
         return Ok(None);
     };
@@ -164,7 +165,7 @@ fn report_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error
 }
 
 /// Control characters are refused because Postgres can't store a NUL.
-fn check_text(what: &str, v: &str, max: usize) -> Result<(), AppError> {
+pub(super) fn check_text(what: &str, v: &str, max: usize) -> Result<(), AppError> {
     if v.trim().is_empty() || v.chars().count() > max || v.chars().any(char::is_control) {
         return Err(AppError::BadRequest(format!(
             "{what} must be 1 to {max} characters with no control characters"
@@ -176,19 +177,34 @@ fn check_text(what: &str, v: &str, max: usize) -> Result<(), AppError> {
 /// Rejects the report that would take the target past its hourly limit, with
 /// `RateLimited` saying when there is room again.
 pub async fn assert_crash_quota(st: &AppState, t: &target::Model) -> Result<(), AppError> {
+    let sent = crash_report::Entity::find().filter(crash_report::Column::TargetId.eq(t.id));
     let limit = st.cfg.diagnostics.max_crashes_per_hour;
+    let created_at = crash_report::Column::CreatedAt;
+    assert_hourly_quota(&st.db, sent, created_at, limit, "hourly crash report", t).await
+}
+
+/// [`assert_crash_quota`] for any kind of report, given those the target `sent`.
+pub(super) async fn assert_hourly_quota<C: ConnectionTrait, E: EntityTrait>(
+    conn: &C,
+    sent: Select<E>,
+    created_at: E::Column,
+    limit: u32,
+    what: &str,
+    t: &target::Model,
+) -> Result<(), AppError>
+where
+    E::Model: Send + Sync,
+{
     if limit == 0 {
         return Ok(());
     }
     let now = now_ms();
-    let recent = crash_report::Entity::find()
-        .filter(crash_report::Column::TargetId.eq(t.id))
-        .filter(crash_report::Column::CreatedAt.gt(now - HOUR_MS));
+    let recent = sent.filter(created_at.gt(now - HOUR_MS));
     let message = match assert_quota(
-        recent.clone().count(&st.db).await?,
+        recent.clone().count(conn).await?,
         1,
         limit,
-        "hourly crash report",
+        what,
         &format!("target {}", t.controller_id),
     ) {
         Err(AppError::QuotaExceeded(message)) => message,
@@ -196,13 +212,16 @@ pub async fn assert_crash_quota(st: &AppState, t: &target::Model) -> Result<(), 
     };
     // There is room once fewer than `limit` are left, so when the `limit`th
     // newest is an hour old.
-    let blocking = recent
-        .order_by_desc(crash_report::Column::CreatedAt)
+    let blocking: Option<i64> = recent
+        .select_only()
+        .column(created_at)
+        .order_by_desc(created_at)
         .offset(u64::from(limit) - 1)
         .limit(1)
-        .one(&st.db)
+        .into_tuple()
+        .one(conn)
         .await?;
-    let wait_ms = blocking.map_or(0, |r| r.created_at + HOUR_MS - now);
+    let wait_ms = blocking.map_or(0, |at| at + HOUR_MS - now);
     Err(AppError::RateLimited {
         message,
         retry_after_secs: Ord::max(wait_ms, 1).unsigned_abs().div_ceil(1000),
@@ -212,7 +231,7 @@ pub async fn assert_crash_quota(st: &AppState, t: &target::Model) -> Result<(), 
 /// The target's installed set, and the one it was running when it made a report
 /// naming `version`. That is the installed set unless only the set of its open
 /// action has that version: the device booted it but has not reported success.
-async fn running_set(
+pub(super) async fn running_set(
     st: &AppState,
     target_id: i64,
     version: Option<&str>,
@@ -301,7 +320,13 @@ pub fn log_repeated_crash(
     log_repeat("crash", t, first.id, first.report_id.as_deref(), same);
 }
 
-fn log_repeat(kind: &str, t: &target::Model, id: i64, report_id: Option<&str>, same: bool) {
+pub(super) fn log_repeat(
+    kind: &str,
+    t: &target::Model,
+    id: i64,
+    report_id: Option<&str>,
+    same: bool,
+) {
     let controller_id = &t.controller_id;
     if same {
         tracing::info!(%controller_id, kind, id, report_id, "report repeated");
@@ -390,7 +415,11 @@ pub async fn record_crash(
     if let Err(e) = crash_group::group_report(st, &r).await {
         tracing::warn!(error = ?e, crash_id = r.id, "crash not grouped");
     }
-    contact(st, t.id, installed, Contact::Crash { on: running }).await;
+    let what = Contact::Crash {
+        on: running,
+        time: r.occurred_at,
+    };
+    contact(st, t.id, installed, what).await;
     Ok(r)
 }
 
@@ -443,6 +472,7 @@ pub async fn record_reboot(
     let what = Contact::Reboot {
         abnormal,
         on: running,
+        time: r.occurred_at,
     };
     contact(st, t.id, installed, what).await;
     Ok(r)
@@ -502,10 +532,12 @@ fn shas(rows: &[crash_report::Model]) -> Vec<String> {
 pub struct Swept {
     pub crashes: u64,
     pub reboots: u64,
+    pub heartbeats: u64,
     pub blobs: u64,
 }
 
-/// Deletes reports past `retention_days`, then the oldest crash reports until
+/// Deletes reports past `retention_days` and heartbeats past
+/// `heartbeat_retention_days`, then the oldest crash reports until
 /// the rest fit in `max_total_bytes`. Also groups reports that have no group,
 /// and drops groups not seen for `retention_days`.
 pub async fn run_sweep(st: &AppState) -> Result<Swept, AppError> {
@@ -523,28 +555,17 @@ pub async fn run_sweep(st: &AppState) -> Result<Swept, AppError> {
             }
             delete_crashes(st, &rows, &mut swept).await?;
         }
-        loop {
-            let ids: Vec<i64> = reboot_report::Entity::find()
-                .select_only()
-                .column(reboot_report::Column::Id)
-                .filter(reboot_report::Column::CreatedAt.lt(cutoff))
-                .limit(BATCH)
-                .into_tuple()
-                .all(&st.db)
-                .await?;
-            if ids.is_empty() {
-                break;
-            }
-            swept.reboots += reboot_report::Entity::delete_many()
-                .filter(reboot_report::Column::Id.is_in(ids))
-                .exec(&st.db)
-                .await?
-                .rows_affected;
-        }
+        let (id, created_at) = (reboot_report::Column::Id, reboot_report::Column::CreatedAt);
+        swept.reboots = expire::<reboot_report::Entity>(st, id, created_at, cutoff).await?;
         let groups = crash_group::expire(st, cutoff).await?;
         if groups > 0 {
             tracing::info!(groups, "expired crash groups");
         }
+    }
+    if cfg.heartbeat_retention_days > 0 {
+        let cutoff = now_ms() - i64::from(cfg.heartbeat_retention_days) * DAY_MS;
+        let (id, created_at) = (heartbeat::Column::Id, heartbeat::Column::CreatedAt);
+        swept.heartbeats = expire::<heartbeat::Entity>(st, id, created_at, cutoff).await?;
     }
     let grouped = crash_group::group_pending(st).await?;
     if grouped > 0 {
@@ -568,6 +589,34 @@ pub async fn run_sweep(st: &AppState) -> Result<Swept, AppError> {
         }
     }
     Ok(swept)
+}
+
+/// Deletes the rows created before `cutoff`, returning how many.
+async fn expire<E: EntityTrait>(
+    st: &AppState,
+    id: E::Column,
+    created_at: E::Column,
+    cutoff: i64,
+) -> Result<u64, AppError> {
+    let mut deleted = 0;
+    loop {
+        let ids: Vec<i64> = E::find()
+            .select_only()
+            .column(id)
+            .filter(created_at.lt(cutoff))
+            .limit(BATCH)
+            .into_tuple()
+            .all(&st.db)
+            .await?;
+        if ids.is_empty() {
+            return Ok(deleted);
+        }
+        deleted += E::delete_many()
+            .filter(id.is_in(ids))
+            .exec(&st.db)
+            .await?
+            .rows_affected;
+    }
 }
 
 fn oldest_crashes() -> sea_orm::Select<crash_report::Entity> {

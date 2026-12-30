@@ -10,8 +10,11 @@ pub struct Model {
     pub ds_id: i64,
     pub target_id: i64,
     pub uptime_ms: i64,
-    /// The part of `uptime_ms` in clock hours with a crash.
+    /// The part of `uptime_ms` that isn't crash-free: clock hours with a crash,
+    /// and heartbeats that had one.
     pub crashed_ms: i64,
+    /// The part of `uptime_ms` that heartbeats measured; the rest is estimated.
+    pub measured_ms: i64,
     pub crashes: i64,
     pub abnormal_reboots: i64,
     /// When tracking began for this pair.
