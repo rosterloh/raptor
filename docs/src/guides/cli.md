@@ -298,6 +298,8 @@ or a maintenance window, use the [Management API](actions.md).
 The footer lists only the actions the selected rollout's state allows; `?` marks
 a rollout awaiting approval. If the state changed meanwhile, the server refuses
 and its error shows in the footer.
+Repeating a rollout action does nothing until the list shows its result; after
+an error you can try again at once.
 An active filter shows in the targets panel title once its targets have loaded.
 If the server refuses it, the list and title stay as they were and the prompt
 reopens with your text and the error. A failed or timed-out refresh (15 s) leaves `⚠ stale` in the header until that fetch succeeds again.

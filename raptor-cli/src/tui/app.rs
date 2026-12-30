@@ -10,7 +10,7 @@ use raptor_api_types::{
     ActionRest, ActionStatusRest, DsRest, RolloutRest, SystemStatistics, TargetRest,
 };
 use ratatui::widgets::{ListState, TableState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,10 +25,14 @@ pub enum Msg {
     /// when a new filter is applied must not overwrite the filtered result.
     Targets(u64, Result<Vec<TargetRest>>),
     Detail(String, Result<(Vec<ActionRest>, Vec<ActionStatusRest>)>),
-    Rollouts(Result<Vec<RolloutRest>>),
+    /// Tagged like `Targets`: a list requested before an action must not
+    /// replace the one fetched after it.
+    Rollouts(u64, Result<Vec<RolloutRest>>),
     Stats(Result<SystemStatistics>),
     DsList(String, Result<Vec<DsRest>>),
     Done(Result<String>),
+    /// `Done` for an action on the rollout with this id.
+    RolloutDone(i64, RolloutAction, Result<String>),
 }
 
 /// Which left-column panel the movement and `Del` keys act on.
@@ -39,7 +43,7 @@ pub enum Focus {
 }
 
 /// What the operator can do to a rollout besides deleting it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RolloutAction {
     Approve,
     Deny,
@@ -95,6 +99,19 @@ impl RolloutAction {
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Stop => "stop",
+        }
+    }
+
+    /// The status while the request is out.
+    pub fn doing(self) -> &'static str {
+        match self {
+            Self::Approve => "approving",
+            Self::Deny => "denying",
+            Self::Start => "starting",
+            Self::Pause => "pausing",
+            Self::Resume => "resuming",
+            // `stopping` is what a stop the server accepted reads.
+            Self::Stop => "requesting stop of",
         }
     }
 
@@ -187,6 +204,12 @@ pub struct App {
     pub rollouts: Vec<RolloutRest>,
     /// Kept across frames for the scroll offset, like `table`.
     pub rollout_list: ListState,
+    rollouts_gen: u64,
+    /// The request the last handled rollouts reply answered.
+    rollouts_seen: u64,
+    /// Actions whose repeats are ignored: `None` until the reply, then the
+    /// rollouts request that will show the result.
+    rollout_actions: HashMap<(i64, RolloutAction), Option<u64>>,
     pub stats: Option<SystemStatistics>,
 
     pub focus: Focus,
@@ -217,6 +240,9 @@ impl App {
             detail_history: Vec::new(),
             rollouts: Vec::new(),
             rollout_list: ListState::default(),
+            rollouts_gen: 0,
+            rollouts_seen: 0,
+            rollout_actions: HashMap::new(),
             stats: None,
             focus: Focus::Targets,
             mode: Mode::Normal,
@@ -237,6 +263,11 @@ impl App {
     #[cfg(test)]
     pub fn targets_gen(&self) -> u64 {
         self.targets_gen
+    }
+
+    #[cfg(test)]
+    pub fn rollouts_gen(&self) -> u64 {
+        self.rollouts_gen
     }
 
     pub fn selected_cid(&self) -> Option<String> {
@@ -314,11 +345,13 @@ impl App {
         );
     }
 
-    pub fn fetch_rollouts(&self) {
+    pub fn fetch_rollouts(&mut self) {
+        self.rollouts_gen += 1;
+        let generation = self.rollouts_gen;
         let client = self.client.clone();
         self.spawn(
             async move { api::rollouts::list(&client).await },
-            Msg::Rollouts,
+            move |r| Msg::Rollouts(generation, r),
         );
     }
 
@@ -401,8 +434,15 @@ impl App {
                     self.detail_history = history;
                 }
             }
-            Msg::Rollouts(r) => {
+            // Unlike targets, any reply newer than the last is taken: waiting
+            // for the latest would starve the list when refreshes outpace the
+            // server.
+            Msg::Rollouts(generation, _) if generation < self.rollouts_seen => {}
+            Msg::Rollouts(generation, r) => {
+                self.rollouts_seen = generation;
                 if let Some(r) = self.record("rollouts", r) {
+                    self.rollout_actions
+                        .retain(|_, refetch| refetch.is_none_or(|g| generation < g));
                     self.set_rollouts(r);
                 }
             }
@@ -434,7 +474,27 @@ impl App {
                 // footer offers actions by state.
                 self.fetch_rollouts();
             }
+            Msg::RolloutDone(id, action, r) => {
+                let ok = r.is_ok();
+                self.handle_msg(Msg::Done(r));
+                if ok {
+                    // Until that refetch lands, the old state still offers it.
+                    self.rollout_actions
+                        .insert((id, action), Some(self.rollouts_gen));
+                } else {
+                    self.rollout_actions.remove(&(id, action));
+                }
+            }
         }
+    }
+
+    pub fn begin_rollout_action(&mut self, id: i64, action: RolloutAction) {
+        self.rollout_actions.insert((id, action), None);
+    }
+
+    /// Whether `action` was sent and its result is not on screen yet.
+    pub fn rollout_action_pending(&self, id: i64, action: RolloutAction) -> bool {
+        self.rollout_actions.contains_key(&(id, action))
     }
 
     fn reject_search(&mut self, input: String, error: String) {

@@ -810,7 +810,7 @@ mod tests {
     fn app_with_rollouts(rollouts: Vec<raptor_api_types::RolloutRest>) -> App {
         let mut app = test_app();
         app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
-        app.handle_msg(Msg::Rollouts(Ok(rollouts)));
+        app.handle_msg(Msg::Rollouts(0, Ok(rollouts)));
         app
     }
 
@@ -852,11 +852,10 @@ mod tests {
         let mut app = app_with_rollouts(vec![rollout(1, "r1"), rollout(2, "r2")]);
         handle_key(&mut app, key(KeyCode::Tab));
         handle_key(&mut app, key(KeyCode::Char('G')));
-        app.handle_msg(Msg::Rollouts(Ok(vec![
-            rollout(3, "r3"),
-            rollout(1, "r1"),
-            rollout(2, "r2"),
-        ])));
+        app.handle_msg(Msg::Rollouts(
+            0,
+            Ok(vec![rollout(3, "r3"), rollout(1, "r1"), rollout(2, "r2")]),
+        ));
         assert_eq!(app.selected_rollout().map(|r| r.id), Some(2));
     }
 
@@ -877,10 +876,10 @@ mod tests {
     ) {
         let (url, paths) = target_server();
         let (mut app, msgs) = app_at(url);
-        app.handle_msg(Msg::Rollouts(Ok(vec![
-            rollout_in(1, "running"),
-            rollout_in(2, status),
-        ])));
+        app.handle_msg(Msg::Rollouts(
+            0,
+            Ok(vec![rollout_in(1, "running"), rollout_in(2, status)]),
+        ));
         app.toggle_focus();
         app.select_rollout(1);
         (app, msgs, paths)
@@ -909,7 +908,7 @@ mod tests {
         let msg = tokio::time::timeout(std::time::Duration::from_secs(10), msgs.recv())
             .await
             .expect("no request sent");
-        assert!(matches!(msg, Some(Msg::Done(_))));
+        assert!(matches!(msg, Some(Msg::RolloutDone(2, ..))));
         let paths: Vec<_> = paths.try_iter().collect();
         assert_eq!(paths.len(), 1, "{paths:?}");
         paths[0].clone()
@@ -1014,10 +1013,10 @@ mod tests {
         ] {
             let (mut app, mut msgs, paths) = app_on_rollout(status);
             type_keys(&mut app, open);
-            app.handle_msg(Msg::Rollouts(Ok(vec![
-                rollout_in(3, status),
-                rollout_in(4, status),
-            ])));
+            app.handle_msg(Msg::Rollouts(
+                0,
+                Ok(vec![rollout_in(3, status), rollout_in(4, status)]),
+            ));
             assert_eq!(app.selected_rollout().map(|r| r.id), Some(4));
             type_keys(&mut app, confirm);
             let path = rollout_request(&mut msgs, &paths).await;
@@ -1029,11 +1028,145 @@ mod tests {
     /// shows, and the rollouts are fetched again so the footer catches up.
     #[tokio::test]
     async fn refused_rollout_action_shows_the_error_and_refetches() {
-        let (mut app, _msgs, _paths) = app_on_rollout("running");
+        let (mut app, mut msgs, paths) = app_on_rollout("running");
         let refusal = "cannot pause rollout in status stopped (HTTP 400)";
-        app.handle_msg(Msg::Done(Err(anyhow::anyhow!(refusal))));
+        app.handle_msg(Msg::RolloutDone(
+            2,
+            RolloutAction::Pause,
+            Err(anyhow::anyhow!(refusal)),
+        ));
         assert!(screen(&mut app, 80, 24).contains(refusal));
         assert_eq!(requests_in_flight(), 1);
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), msgs.recv())
+            .await
+            .expect("no refetch");
+        assert!(matches!(msg, Some(Msg::Rollouts(..))));
+        let paths: Vec<_> = paths.try_iter().collect();
+        assert_eq!(paths, ["/rest/v1/rollouts?limit=50"]);
+    }
+
+    /// Ctrl+P is not `p`, and Ctrl+Y does not answer a prompt.
+    #[tokio::test]
+    async fn chords_do_not_act_on_a_rollout() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for (status, plain) in [("running", "p"), ("paused", "u")] {
+            for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+                let (mut app, _msgs, _paths) = app_on_rollout(status);
+                let before = requests_in_flight();
+                for c in "adspux".chars() {
+                    handle_key(&mut app, KeyEvent::new(KeyCode::Char(c), modifiers));
+                }
+                assert!(matches!(app.mode, Mode::Normal), "{status} {modifiers}");
+                assert_eq!(requests_in_flight(), before, "{status} {modifiers}");
+                assert!(app.status.is_none(), "{status} {modifiers}");
+
+                type_keys(&mut app, "x");
+                handle_key(&mut app, KeyEvent::new(KeyCode::Char('y'), modifiers));
+                assert!(matches!(app.mode, Mode::ConfirmRollout { .. }));
+                assert_eq!(requests_in_flight(), before, "{status} {modifiers}");
+
+                type_keys(&mut app, "n");
+                type_keys(&mut app, plain);
+                assert_eq!(requests_in_flight(), before + 1, "{status} {plain}");
+            }
+        }
+
+        let (mut app, _msgs, _paths) = app_on_rollout("running");
+        app.select_rollout(0);
+        let shift = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
+        handle_key(&mut app, shift('G'));
+        assert_eq!(app.selected_rollout().map(|r| r.id), Some(2));
+        handle_key(&mut app, shift('?'));
+        assert!(matches!(app.mode, Mode::Help));
+    }
+
+    #[tokio::test]
+    async fn repeated_rollout_action_sends_one_request_until_it_fails() {
+        let (mut app, mut msgs, paths) = app_on_rollout("running");
+        type_keys(&mut app, "pp");
+        assert_eq!(requests_in_flight(), 1);
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("pausing rollout 2 (r2)…"), "{s}");
+
+        // Another rollout, or another action on this one, is no repeat.
+        type_keys(&mut app, "x");
+        assert!(matches!(app.mode, Mode::ConfirmRollout { id: 2, .. }));
+        type_keys(&mut app, "nkp");
+        assert_eq!(requests_in_flight(), 2);
+
+        // The stub answers 404. Refetched rows aren't needed to try again.
+        let mut replies = Vec::new();
+        for _ in 0..2 {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(10), msgs.recv())
+                .await
+                .expect("no reply")
+                .unwrap();
+            assert!(matches!(msg, Msg::RolloutDone(_, _, Err(_))));
+            replies.push(msg);
+        }
+        for msg in replies {
+            app.handle_msg(msg);
+        }
+        let sent = paths.try_iter().filter(|p| p.ends_with("/2/pause")).count();
+        assert_eq!(sent, 1);
+        let before = requests_in_flight();
+        type_keys(&mut app, "jp");
+        assert_eq!(requests_in_flight(), before + 1);
+    }
+
+    /// Between an action's reply and the refetched list the old state is still
+    /// on screen; a repeat there would only be refused.
+    #[tokio::test]
+    async fn repeated_rollout_action_waits_for_the_refetched_list() {
+        let (mut app, _msgs, _paths) = app_on_rollout("running");
+        app.fetch_rollouts();
+        let before_action = app.rollouts_gen();
+        type_keys(&mut app, "p");
+        app.handle_msg(Msg::RolloutDone(
+            2,
+            RolloutAction::Pause,
+            Ok("paused rollout 2 (r2)".into()),
+        ));
+        let refetch = app.rollouts_gen();
+        let in_flight = requests_in_flight();
+        let running = || Ok(vec![rollout_in(1, "running"), rollout_in(2, "running")]);
+
+        type_keys(&mut app, "p");
+        app.handle_msg(Msg::Rollouts(before_action, running()));
+        type_keys(&mut app, "p");
+        app.handle_msg(Msg::Rollouts(refetch, Err(anyhow::anyhow!("boom"))));
+        type_keys(&mut app, "p");
+        assert_eq!(requests_in_flight(), in_flight);
+        assert!(screen(&mut app, 80, 24).contains("paused rollout 2 (r2)"));
+
+        // Someone resumed it meanwhile, so pausing again is a new action.
+        app.handle_msg(Msg::Rollouts(refetch + 1, running()));
+        type_keys(&mut app, "p");
+        assert_eq!(requests_in_flight(), in_flight + 1);
+    }
+
+    /// A reply older than the list shown is dropped, but one that is merely not
+    /// the latest is not, or refreshes faster than the server would starve it.
+    #[tokio::test]
+    async fn older_rollouts_reply_is_dropped() {
+        let mut app = test_app();
+        for _ in 0..3 {
+            app.fetch_rollouts();
+        }
+        let latest = app.rollouts_gen();
+        let status = |app: &App| app.rollouts[0].status.clone();
+
+        app.handle_msg(Msg::Rollouts(latest - 1, Ok(vec![rollout_in(1, "paused")])));
+        assert_eq!(status(&app), "paused", "the latest is still out");
+        app.handle_msg(Msg::Rollouts(
+            latest - 2,
+            Ok(vec![rollout_in(1, "running")]),
+        ));
+        app.handle_msg(Msg::Rollouts(latest - 2, Err(anyhow::anyhow!("boom"))));
+        assert_eq!(status(&app), "paused");
+        assert!(app.errors.is_empty());
+        app.handle_msg(Msg::Rollouts(latest, Ok(vec![rollout_in(1, "stopped")])));
+        assert_eq!(status(&app), "stopped");
     }
 
     #[tokio::test]
@@ -1055,7 +1188,7 @@ mod tests {
             let mut app = test_app();
             let mut r = rollout(2, &name);
             r.status = status.into();
-            app.handle_msg(Msg::Rollouts(Ok(vec![r])));
+            app.handle_msg(Msg::Rollouts(0, Ok(vec![r])));
             app.toggle_focus();
             type_keys(&mut app, keys);
             let s = screen(&mut app, 80, 24);
@@ -1151,13 +1284,14 @@ mod tests {
                     Some(_) => page(vec![target("dev-042", "in_sync")]),
                 };
                 let body = body.to_string();
+                // Before the reply, so whoever has the reply can read the path.
+                let _ = tx.send(path);
                 write!(
                     conn.get_mut(),
                     "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
-                let _ = tx.send(path);
             }
         });
         (url, rx)

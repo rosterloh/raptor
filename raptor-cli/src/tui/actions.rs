@@ -6,7 +6,7 @@
 use super::app::{App, Focus, Mode, Msg, RolloutAction};
 use super::osc52;
 use crate::api;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use raptor_api_types::DsAssignment;
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -23,6 +23,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::ConfirmRollout { .. } => handle_confirm(app, key),
         Mode::Help => app.mode = Mode::Normal,
     }
+}
+
+fn is_chord(key: KeyEvent) -> bool {
+    key.modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
@@ -54,12 +59,13 @@ fn handle_rollouts(app: &mut App, key: KeyEvent) {
             }
             None => app.set_status("no rollout selected"),
         },
-        KeyCode::Char(c) => act_on_rollout(app, c),
+        KeyCode::Char(c) if !is_chord(key) => act_on_rollout(app, c),
         _ => {}
     }
 }
 
-/// Does nothing for a key the rollout's state doesn't allow.
+/// Does nothing for a key the rollout's state doesn't allow, or a repeat of an
+/// action whose result isn't on screen yet.
 fn act_on_rollout(app: &mut App, c: char) {
     let Some(r) = app.selected_rollout() else {
         return;
@@ -69,6 +75,9 @@ fn act_on_rollout(app: &mut App, c: char) {
         return;
     };
     let (id, name) = (r.id, r.name.clone());
+    if app.rollout_action_pending(id, action) {
+        return;
+    }
     match action {
         RolloutAction::Approve | RolloutAction::Deny => {
             app.mode = Mode::Remark {
@@ -145,19 +154,21 @@ fn pending_action(app: &App) -> Option<(String, i64)> {
 /// neither fires nor silently dismisses the prompt.
 fn handle_confirm(app: &mut App, key: KeyEvent) {
     match key.code {
-        KeyCode::Char('y') => match std::mem::replace(&mut app.mode, Mode::Normal) {
-            Mode::ConfirmCancel { cid, aid } => spawn_cancel(app, cid, aid),
-            Mode::ConfirmForce { cid, aid } => spawn_force(app, cid, aid),
-            Mode::ConfirmDeleteDs { id, label } => spawn_delete_ds(app, id, label),
-            Mode::ConfirmDeleteRollout { id, name } => spawn_delete_rollout(app, id, name),
-            Mode::ConfirmRollout {
-                action,
-                id,
-                name,
-                remark,
-            } => spawn_rollout_action(app, action, id, name, remark),
-            _ => {}
-        },
+        KeyCode::Char('y') if !is_chord(key) => {
+            match std::mem::replace(&mut app.mode, Mode::Normal) {
+                Mode::ConfirmCancel { cid, aid } => spawn_cancel(app, cid, aid),
+                Mode::ConfirmForce { cid, aid } => spawn_force(app, cid, aid),
+                Mode::ConfirmDeleteDs { id, label } => spawn_delete_ds(app, id, label),
+                Mode::ConfirmDeleteRollout { id, name } => spawn_delete_rollout(app, id, name),
+                Mode::ConfirmRollout {
+                    action,
+                    id,
+                    name,
+                    remark,
+                } => spawn_rollout_action(app, action, id, name, remark),
+                _ => {}
+            }
+        }
         KeyCode::Char('n') | KeyCode::Esc => app.mode = Mode::Normal,
         _ => {}
     }
@@ -384,7 +395,15 @@ fn spawn_delete_rollout(app: &App, id: i64, name: String) {
 }
 
 /// An empty `remark` is left out, as in the console.
-fn spawn_rollout_action(app: &App, action: RolloutAction, id: i64, name: String, remark: String) {
+fn spawn_rollout_action(
+    app: &mut App,
+    action: RolloutAction,
+    id: i64,
+    name: String,
+    remark: String,
+) {
+    app.begin_rollout_action(id, action);
+    app.set_status(format!("{} rollout {id} ({name})…", action.doing()));
     let client = app.client.clone();
     app.spawn(
         async move {
@@ -398,7 +417,7 @@ fn spawn_rollout_action(app: &App, action: RolloutAction, id: i64, name: String,
             }
             Ok(format!("{} rollout {id} ({name})", action.done()))
         },
-        Msg::Done,
+        move |r| Msg::RolloutDone(id, action, r),
     );
 }
 
