@@ -20,6 +20,13 @@
 - **WHEN** a program crashes while `raptord` is stopped, and the device reboots into a new release
 - **THEN** the report has the version of the old release
 
+### Requirement: Entries that are too large
+No single journal entry SHALL stop crashes from being forwarded or reports from being uploaded, also across restarts. An entry that takes too much memory to read SHALL be skipped and logged, and not read again after a restart.
+
+#### Scenario: Oversized entry
+- **WHEN** a local user logs an entry of 200 MB as a crash, and a program crashes after it
+- **THEN** `raptord` stays within its memory limit, and the crash is reported
+
 ### Requirement: Crash frames
 The report SHALL have the frames of every thread in the entry's backtrace, with the crashed thread marked. A backtrace that is missing or can't be read SHALL NOT stop the core from being sent. With neither, the crash SHALL still be reported.
 
@@ -43,8 +50,12 @@ The core SHALL be attached, unless it is over `spool.max_core_bytes`, is no long
 - **THEN** nothing of that file is spooled or sent
 
 ### Requirement: Crash limit
-At most `[coredump] max_per_hour` crashes SHALL be forwarded in any hour, 5 by default, counted across restarts and reboots; `0` SHALL turn the limit off. Further ones SHALL be dropped and logged, but not one line each.
+At most `[coredump] max_per_hour` crashes SHALL be forwarded in any hour, 5 by default, counted across restarts and reboots; `0` SHALL turn the limit off. Further ones SHALL be dropped and logged, but not one line each. A dropped crash SHALL NOT be sent after a restart or reboot, except one dropped in the last minute before `raptord` was killed or lost power. The position SHALL NOT be written to flash for each dropped crash.
 
 #### Scenario: Crash loop
 - **WHEN** a program crashes 12 times in a few minutes and `raptord` is restarted in between
 - **THEN** 5 reports are sent
+
+#### Scenario: Restart long after a crash loop
+- **WHEN** a program crashes 12 times within a minute, and `raptord` is restarted two hours later
+- **THEN** none of the 7 dropped crashes is sent

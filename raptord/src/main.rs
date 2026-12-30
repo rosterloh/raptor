@@ -51,8 +51,10 @@ fn main() -> ExitCode {
 fn run(cfg: Config) -> Result<(), String> {
     let spool = Spool::open(cfg.spool.clone())
         .map_err(|e| format!("opening {}: {e}", cfg.spool.dir.display()))?;
+    let mut state_file = None;
     if cfg.coredump.enabled {
         let collector = Collector::new(&cfg, spool.clone()).map_err(|e| e.to_string())?;
+        state_file = Some(collector.state_file());
         // Ends with the process. What it was working on is done again next time.
         std::thread::spawn(|| collector.run());
     }
@@ -75,6 +77,9 @@ fn run(cfg: Config) -> Result<(), String> {
     });
     // Without waiting for a DNS lookup, which can take long on a dead network.
     runtime.shutdown_background();
+    if let Some(file) = state_file {
+        file.flush();
+    }
     result
 }
 

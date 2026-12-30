@@ -86,14 +86,20 @@ the device was running before.
 | both | a report without frames, grouped by program and signal |
 
 Over `max_per_hour` crashes are dropped, so a crash loop can't fill the spool or wear
-out the flash. The count survives restarts. Dropped crashes stay in the journal:
-`coredumpctl list` shows them.
+out the flash. The count survives restarts, and a dropped crash is not sent later. Only
+if `raptord` is killed or the power fails can those of the last minute be read again.
+Dropped crashes stay in the journal: `coredumpctl list` shows them.
 
 `build_ids` has only what systemd logs: modules with a package metadata note
 (`.note.package`), which some distributions add to their packages.
 
 Any local user can write a journal entry that looks like a crash. `raptord` therefore
 sends nothing as a core that is not an ELF core, whatever file the entry names.
+
+An entry that takes too much memory to read is skipped, with a line in the log, so that
+it can't hold up the crashes after it. `journalctl` and `coredumpctl` get 20 MiB each.
+Crashes stay far below that, except with `Storage=journal`: there the entry holds the
+core, and a crash with a core over about 10 MB may be skipped.
 
 ### What systemd needs
 

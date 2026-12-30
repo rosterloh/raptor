@@ -16,6 +16,10 @@ const BUILD_IDS_MAX: usize = 512;
 const BUILD_ID_LEN_MAX: usize = 64;
 /// raptor reads no frames from a longer stacktrace.
 const TRACE_MAX: usize = 1 << 20;
+// systemd stops there too. Parsed, text can take 100 times its size in memory.
+const THREADS_MAX: usize = 64;
+const FRAMES_MAX: usize = 64 * THREADS_MAX;
+const PACKAGE_JSON_MAX: usize = 128 << 10;
 
 /// Any local user can write such an entry, so nothing in here is trusted.
 #[derive(Default, Deserialize)]
@@ -76,7 +80,10 @@ impl Entry {
 
     /// systemd lists only modules with package metadata (`.note.package`) here.
     fn build_ids(&self) -> Vec<String> {
-        let modules: Value = serde_json::from_str(&self.coredump_package_json).unwrap_or_default();
+        let json = Some(&self.coredump_package_json).filter(|j| j.len() <= PACKAGE_JSON_MAX);
+        let modules: Value = json
+            .and_then(|j| serde_json::from_str(j).ok())
+            .unwrap_or_default();
         modules
             .as_object()
             .into_iter()
@@ -93,11 +100,19 @@ impl Entry {
     /// none in a form we know. Before systemd 244 they have no offsets.
     pub fn stacktrace(&self) -> Option<Value> {
         let mut threads: Vec<(&str, Vec<Value>)> = Vec::new();
+        let mut count = 0;
         for line in self.message.lines() {
             if let Some(tid) = line.strip_prefix("Stack trace of thread ") {
+                if threads.len() == THREADS_MAX {
+                    break;
+                }
                 threads.push((tid.trim_end_matches(':'), Vec::new()));
-            } else if let Some((_, frames)) = threads.last_mut() {
-                frames.extend(frame(line));
+            } else if let Some((_, frames)) = threads.last_mut()
+                && count < FRAMES_MAX
+                && let Some(frame) = frame(line)
+            {
+                count += 1;
+                frames.push(frame);
             }
         }
         if threads.iter().all(|(_, frames)| frames.is_empty()) {

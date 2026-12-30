@@ -1,7 +1,7 @@
 //! The binary as systemd runs it.
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
@@ -83,4 +83,46 @@ fn sigterm_ends_an_upload_at_once_and_keeps_the_report() {
     assert!(text.contains("1 reports, 4 KiB"), "{text}");
     assert!(text.contains("reboots    0b6cf8a4"), "{text}");
     assert!(text.contains("Last upload: none"), "{text}");
+}
+
+#[test]
+fn sigterm_saves_the_position_after_a_crash_over_the_limit() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("position");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/journalctl");
+    std::os::unix::fs::symlink(script, dir.join("journalctl")).unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let boot = boot.trim().replace('-', "");
+    let entry = |n| {
+        format!(
+            "c{n} {boot} {{\"__CURSOR\":\"c{n}\",\"_BOOT_ID\":\"{boot}\",\"COREDUMP_PID\":\"1\",\
+             \"COREDUMP_TIMESTAMP\":\"1\",\"COREDUMP_EXE\":\"/a\"}}\n"
+        )
+    };
+    fs::write(dir.join("journal"), entry(1) + &entry(2)).unwrap();
+    let config = format!(
+        "url = \"http://127.0.0.1:1\"\ncontroller_id = \"dev-1\"\n\
+         [coredump]\nattach_core = false\nmax_per_hour = 1\n\
+         [spool]\ndir = {dir:?}\nmin_free_bytes = 0\n"
+    );
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let mut daemon = Daemon(
+        raptord(&dir, "run")
+            .env("PATH", format!("{}:{path}", dir.display()))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let log = BufReader::new(daemon.0.stderr.take().unwrap());
+    let mut log = log.lines().map(Result::unwrap);
+    assert!(log.any(|l| l.contains("over coredump.max_per_hour")));
+    let position = || fs::read_to_string(dir.join("coredump.toml")).unwrap();
+    assert!(position().contains("cursor = \"c1\""));
+
+    let pid = daemon.0.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert!(daemon.0.wait().unwrap().success());
+    assert!(position().contains("cursor = \"c2\""));
 }

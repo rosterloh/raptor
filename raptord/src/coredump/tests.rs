@@ -2,6 +2,7 @@
 
 use super::*;
 use serde_json::{Value, json};
+use std::time::Instant;
 use tempfile::TempDir;
 
 macro_rules! entry {
@@ -186,6 +187,23 @@ fn a_trace_over_raptors_limit_keeps_the_crashed_thread() {
     );
 }
 
+/// So that a forged entry can't use up our own memory.
+#[test]
+fn a_trace_and_packages_have_an_end() {
+    let threads = "Stack trace of thread 1:\n#0  0x1 a (b + 0x1)\n".repeat(100);
+    let trace = parse(&with(ABORT, "MESSAGE", json!(threads))).stacktrace();
+    assert_eq!(trace.unwrap()["threads"].as_array().unwrap().len(), 64);
+    let frames = "#0  0x1 a (b + 0x1)\n".repeat(5000);
+    let message = format!("Stack trace of thread 1:\n{frames}");
+    assert_eq!(
+        crashed(&with(ABORT, "MESSAGE", json!(message))).1.len(),
+        4096
+    );
+    let packages = json!({"a": {"buildId": "ab", "x": "x".repeat(128 << 10)}});
+    let line = with(ABORT, "COREDUMP_PACKAGE_JSON", json!(packages.to_string()));
+    assert_eq!(parse(&line).manifest(None).unwrap()["build_ids"], json!([]));
+}
+
 const CORE: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x04\0 and the rest";
 
 type Dumped = io::Result<&'static [u8]>;
@@ -198,17 +216,21 @@ fn no_core(_: &Entry) -> Dumped {
     Err(io::Error::other("gone"))
 }
 
-fn collector(dir: &TempDir, extra: &str) -> Collector {
+fn config(dir: &TempDir, extra: &str) -> Config {
     let version = dir.path().join("version");
     if !version.exists() {
         fs::write(&version, "1.0\n").unwrap();
     }
-    let cfg = Config::parse(&format!(
+    Config::parse(&format!(
         "url = \"http://r\"\ncontroller_id = \"d\"\nsoftware_version_file = {version:?}\n\
          [coredump]\n{extra}\n[spool]\ndir = {:?}\nmin_free_bytes = 0\n",
         dir.path()
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn collector(dir: &TempDir, extra: &str) -> Collector {
+    let cfg = config(dir, extra);
     let spool = Spool::open(cfg.spool.clone()).unwrap();
     let mut c = Collector::new(&cfg, spool).unwrap();
     // As if the crash was in this boot.
@@ -309,10 +331,14 @@ fn the_hourly_limit_and_the_position_survive_a_restart() {
     }
     assert_eq!(reports(&c).len(), 2);
     assert_eq!(c.state.cursor.as_deref(), Some("c3"));
+    // The one over the limit is not worth a write each.
+    let on_disk = || collector(&dir, "").state.cursor;
+    assert_eq!(on_disk().as_deref(), Some("c2"));
+    // Every minute, and before the process ends.
+    c.state_file().flush();
+    assert_eq!(on_disk().as_deref(), Some("c3"));
 
     let mut c = collector(&dir, "max_per_hour = 2");
-    // The one over the limit is not worth a write each.
-    assert_eq!(c.state.cursor.as_deref(), Some("c2"));
     c.crash(ABORT, 4599, core);
     assert_eq!(reports(&c).len(), 2);
     c.crash(ABORT, 4600, core);
@@ -351,6 +377,148 @@ fn a_crash_from_an_earlier_boot_has_the_version_of_that_boot() {
         .map(|r| r.0["software_version"].clone())
         .collect();
     assert_eq!(versions, [json!("1.0"), Value::Null, json!("2.0")]);
+}
+
+/// `follow`s a journal of cursor, boot, and the JSON or what goes wrong; an empty one
+/// stands for a crash whose PID is the number in the cursor. Returns the PIDs sent, the
+/// selection of each call, and whether the last one succeeded.
+fn follow(c: &mut Collector, journal: &[(&str, &str, &str)]) -> (Vec<String>, Vec<String>, bool) {
+    // Not written here: a test that forks at that moment would make it "busy".
+    let fake = c.spool.dir().join("journalctl");
+    if !fake.exists() {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/journalctl");
+        std::os::unix::fs::symlink(script, &fake).unwrap();
+    }
+    c.journalctl = fake.into();
+    let line = |&(cursor, boot, what): &(&str, &str, &str)| {
+        let crash = with(ABORT, "__CURSOR", json!(cursor));
+        let crash = with(&crash, "_BOOT_ID", json!(boot));
+        let crash = with(&crash, "COREDUMP_EXE", json!(format!("/{cursor}")));
+        match what {
+            "" => format!("{cursor} {boot} {}\n", String::from_utf8(crash).unwrap()),
+            what => format!("{cursor} {boot} {what}\n"),
+        }
+    };
+    let dir = c.spool.dir().to_owned();
+    fs::write(
+        dir.join("journal"),
+        journal.iter().map(line).collect::<String>(),
+    )
+    .unwrap();
+    let _ = fs::remove_file(dir.join("calls"));
+    let ok = c.follow().unwrap().success();
+    let sent = reports(c)
+        .into_iter()
+        .map(|r| r.0["program"].as_str().unwrap()[1..].to_owned());
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    let selection = |call: &str| {
+        let args = call.split(' ').filter(|a| {
+            [
+                "--follow",
+                "--no-tail",
+                "--lines",
+                "--after-cursor",
+                "_BOOT_ID",
+            ]
+            .iter()
+            .any(|p| a.starts_with(p))
+        });
+        args.collect::<Vec<_>>().join(" ")
+    };
+    (sent.collect(), calls.lines().map(selection).collect(), ok)
+}
+
+/// No limit, and no core, as `coredumpctl` would look for one on this machine.
+const ALL: &str = "max_per_hour = 0\nattach_core = false";
+
+fn in_boot(dir: &TempDir, boot: &str) -> Collector {
+    let mut c = Collector::new(&config(dir, ALL), collector(dir, ALL).spool).unwrap();
+    c.boot_id = boot.into();
+    c
+}
+
+#[test]
+fn the_journal_is_followed_across_restarts_and_boots() {
+    let dir = tempfile::tempdir().unwrap();
+    // At the first start, only this boot.
+    let mut journal = vec![("a1", "a", ""), ("b1", "b", ""), ("b2", "b", "")];
+    let (sent, calls, _) = follow(&mut in_boot(&dir, "b"), &journal);
+    assert_eq!(sent, ["b1", "b2"]);
+    assert_eq!(calls, ["_BOOT_ID=b --follow --no-tail"]);
+
+    // The same boot.
+    journal.push(("b3", "b", ""));
+    let (sent, calls, _) = follow(&mut in_boot(&dir, "b"), &journal);
+    assert_eq!(sent, ["b1", "b2", "b3"]);
+    assert_eq!(calls, ["_BOOT_ID=b --after-cursor=b2 --follow --no-tail"]);
+
+    // Another boot, with one in between.
+    journal.extend([("b4", "b", ""), ("c1", "c", ""), ("d1", "d", "")]);
+    let (sent, calls, _) = follow(&mut in_boot(&dir, "d"), &journal);
+    assert_eq!(sent, ["b1", "b2", "b3", "b4", "c1", "d1"]);
+    assert_eq!(
+        calls,
+        ["--after-cursor=b3", "_BOOT_ID=d --follow --no-tail"]
+    );
+
+    // The earlier boots are gone, or can't be read.
+    fs::write(dir.path().join("broken"), "").unwrap();
+    journal.extend([("d2", "d", ""), ("e1", "e", "")]);
+    let (sent, calls, ok) = follow(&mut in_boot(&dir, "e"), &journal);
+    assert_eq!(sent.last().unwrap(), "e1");
+    assert_eq!(sent.len(), 7);
+    assert_eq!(calls.last().unwrap(), "_BOOT_ID=e --follow --no-tail");
+    assert!(ok);
+    assert_eq!(in_boot(&dir, "e").state.cursor.as_deref(), Some("e1"));
+}
+
+#[test]
+fn a_boot_without_a_crash_is_still_read_after_the_next_one_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    follow(&mut in_boot(&dir, "a"), &[]);
+    let journal = [("0", "0", ""), ("a1", "a", ""), ("b1", "b", "")];
+    let (sent, calls, _) = follow(&mut in_boot(&dir, "b"), &journal);
+    assert_eq!(sent, ["a1", "b1"]);
+    assert_eq!(calls, ["_BOOT_ID=a", "_BOOT_ID=b --follow --no-tail"]);
+}
+
+#[test]
+fn an_entry_that_is_too_large_is_skipped_for_good() {
+    for bad in ["FAIL", "LONG"] {
+        // As the first one, twice in a row, and as the last one.
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = vec![("a1", "a", bad), ("a2", "a", ""), ("a3", "a", bad)];
+        journal.extend([("a4", "a", bad), ("a5", "a", ""), ("a6", "a", bad)]);
+        let (sent, _, ok) = follow(&mut in_boot(&dir, "a"), &journal);
+        assert_eq!(sent, ["a2", "a5"], "{bad}");
+        assert!(ok);
+        // Not read again after a restart.
+        journal.push(("a7", "a", ""));
+        let (sent, calls, _) = follow(&mut in_boot(&dir, "a"), &journal);
+        assert_eq!(sent, ["a2", "a5", "a7"]);
+        assert_eq!(calls, ["_BOOT_ID=a --after-cursor=a6 --follow --no-tail"]);
+
+        // In an earlier boot, and in this one while the earlier ones are read.
+        journal.extend([("a8", "a", bad), ("a9", "a", "")]);
+        journal.extend([("b1", "b", bad), ("b2", "b", "")]);
+        let (sent, ..) = follow(&mut in_boot(&dir, "b"), &journal);
+        assert_eq!(sent, ["a2", "a5", "a7", "a9", "b2"]);
+    }
+}
+
+#[test]
+fn the_memory_of_a_child_is_limited() {
+    // Waits for the limit, which is set just after the start.
+    let script = format!(
+        "while [ \"$(ulimit -d)\" != {} ]; do sleep 0.01; done; echo ok",
+        CHILD_MEMORY / 1024
+    );
+    let mut sh = Command::new("sh");
+    sh.args(["-c", &script]);
+    let mut out = String::new();
+    let mut dump = Dump::start(sh, Duration::from_secs(10)).unwrap();
+    dump.read_to_string(&mut out).unwrap();
+    assert_eq!(out, "ok\n");
 }
 
 #[test]
