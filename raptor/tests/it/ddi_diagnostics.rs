@@ -588,3 +588,187 @@ async fn a_cancelled_request_never_orphans_a_blob() {
     assert!(cores.len() > 2, "nothing was cancelled part-way");
     assert_eq!(stored, recorded, "blobs without a report");
 }
+
+/// Serves `app` on loopback. Its small buffers can't hold what it leaves unread.
+fn serve(app: Router) -> std::net::SocketAddr {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(64 * 1024).unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = socket.listen(16).unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// Sends `head`, then all of `body`, and only then looks for the answer.
+async fn upload(addr: std::net::SocketAddr, head: &str, body: &[u8]) -> std::io::Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_send_buffer_size(64 * 1024)?;
+    let mut c = socket.connect(addr).await?;
+    c.write_all(format!("{head}Host: x\r\nConnection: close\r\n\r\n").as_bytes())
+        .await?;
+    c.write_all(body).await?;
+    let mut answer = String::new();
+    c.read_to_string(&mut answer).await?;
+    Ok(answer)
+}
+
+/// What it is, path, parts (or a large JSON body), status and text of the answer.
+type Refusal<'a> = (&'a str, &'a str, Option<&'a [Part<'a>]>, u16, &'a str);
+
+/// raptor refuses all of these long before it has read them.
+#[tokio::test]
+async fn a_client_still_sending_gets_the_refusal() {
+    let (app, st) = setup_diagnostics(|d| {
+        d.max_attachment_size = 64 * 1024;
+        d.max_crashes_per_hour = 1;
+    })
+    .await;
+    create_target(&app, "dev-1").await;
+    create_target(&app, "full").await;
+    post_crash(&app, "full", "app", &fake_core("first"), None).await;
+    let addr = serve(app);
+
+    let mut gzip = vec![0; 8 << 20];
+    gzip[..2].copy_from_slice(&[0x1f, 0x8b]);
+    let plain = vec![b' '; 8 << 20];
+    let core: &[Part] = &[("manifest", MANIFEST), ("coredump", &gzip)];
+    let json = "application/json";
+    let cases: [Refusal; 11] = [
+        (
+            "core too large",
+            "dev-1/crashes",
+            Some(core),
+            429,
+            "coredump is larger",
+        ),
+        (
+            "log too large",
+            "dev-1/crashes",
+            Some(&[("log", &plain)]),
+            429,
+            "log is larger",
+        ),
+        (
+            "not gzip",
+            "dev-1/crashes",
+            Some(&[("coredump", &plain)]),
+            400,
+            "gzip",
+        ),
+        (
+            "not JSON",
+            "dev-1/crashes",
+            Some(&[("stacktrace", &plain)]),
+            400,
+            "JSON object",
+        ),
+        (
+            "bad manifest",
+            "dev-1/crashes",
+            Some(&[("manifest", b"{"), ("coredump", &gzip)]),
+            400,
+            "manifest: ",
+        ),
+        (
+            "large manifest",
+            "dev-1/crashes",
+            Some(&[("manifest", &plain)]),
+            400,
+            "manifest is larger",
+        ),
+        (
+            "unknown part",
+            "dev-1/crashes",
+            Some(&[("else", &plain)]),
+            400,
+            "unexpected multipart field",
+        ),
+        ("hourly limit", "full/crashes", Some(core), 429, "hour"),
+        (
+            "unknown target",
+            "nobody/crashes",
+            Some(core),
+            404,
+            "target not found",
+        ),
+        (
+            "reboot too large",
+            "dev-1/reboots",
+            None,
+            413,
+            "length limit exceeded",
+        ),
+        (
+            "heartbeat too large",
+            "dev-1/heartbeats",
+            None,
+            413,
+            "length limit exceeded",
+        ),
+    ];
+    let mut lost = Vec::new();
+    for (what, path, parts, code, message) in cases {
+        let (kind, body) = match parts {
+            Some(parts) => {
+                let request = multipart_parts(CRASHES, None, parts);
+                let kind = request.headers()[header::CONTENT_TYPE].to_str().unwrap();
+                let kind = kind.to_owned();
+                let body = axum::body::to_bytes(request.into_body(), usize::MAX).await;
+                (kind, body.unwrap())
+            }
+            None => (json.to_owned(), plain.clone().into()),
+        };
+        let head = format!(
+            "POST /DEFAULT/diag/v1/{path} HTTP/1.1\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        let answer = upload(addr, &head, &body).await;
+        let Ok(answer) = answer else {
+            lost.push(what);
+            continue;
+        };
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {code} ")),
+            "{what}: {answer}"
+        );
+        assert!(answer.contains(message), "{what}: {answer}");
+        let later = answer.to_lowercase().contains("\r\nretry-after: ");
+        assert_eq!(later, what == "hourly limit", "{what}: {answer}");
+    }
+    assert!(lost.is_empty(), "lost the answer: {lost:?}");
+    assert_eq!(crash_count(&st).await, 1);
+    assert_eq!(
+        reboot_report::Entity::find().count(&st.db).await.unwrap(),
+        0
+    );
+    assert!(!blob_exists(&st, &gzip).await && !blob_exists(&st, &plain).await);
+}
+
+/// Neither is worth reading the upload for, so the answer must not wait for it.
+#[tokio::test]
+async fn no_upload_is_awaited_from_a_stranger_or_before_100_continue() {
+    let (app, _) = common::setup_with(|c| {
+        c.diagnostics.enabled = true;
+        c.ddi.anonymous = false;
+    })
+    .await;
+    let addr = serve(app);
+    for (header, code) in [
+        ("Authorization: GatewayToken wrong", 401),
+        (
+            "Authorization: GatewayToken gw-token\r\nExpect: 100-continue",
+            404,
+        ),
+    ] {
+        let head = format!(
+            "POST {CRASHES} HTTP/1.1\r\n{header}\r\nContent-Length: 1000\r\n\
+             Content-Type: multipart/form-data; boundary=b\r\n"
+        );
+        let answer = upload(addr, &head, b"");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(20), answer).await;
+        let answer = answer.expect(header).unwrap();
+        assert!(answer.starts_with(&format!("HTTP/1.1 {code} ")), "{answer}");
+    }
+}
