@@ -1,11 +1,12 @@
 //! Keybindings and the mutations they trigger (assign / cancel / force /
-//! tag / delete a set), including the inline confirmation state machine for
-//! the actions that need one (tui-design skill §3, "Dialogs & Confirmation").
+//! tag / delete a set / control a rollout), including the inline confirmation
+//! state machine for the actions that need one (tui-design skill §3, "Dialogs
+//! & Confirmation").
 
-use super::app::{App, Focus, Mode, Msg};
+use super::app::{App, Focus, Mode, Msg, RolloutAction};
 use super::osc52;
 use crate::api;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use raptor_api_types::DsAssignment;
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -14,12 +15,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Search { .. } => handle_search(app, key),
         Mode::Assign { .. } => handle_assign(app, key),
         Mode::TagInput { .. } => handle_tag_input(app, key),
+        Mode::Remark { .. } => handle_remark(app, key),
         Mode::ConfirmCancel { .. }
         | Mode::ConfirmForce { .. }
         | Mode::ConfirmDeleteDs { .. }
-        | Mode::ConfirmDeleteRollout { .. } => handle_confirm(app, key),
+        | Mode::ConfirmDeleteRollout { .. }
+        | Mode::ConfirmRollout { .. } => handle_confirm(app, key),
         Mode::Help => app.mode = Mode::Normal,
     }
+}
+
+fn is_chord(key: KeyEvent) -> bool {
+    key.modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
@@ -51,7 +59,46 @@ fn handle_rollouts(app: &mut App, key: KeyEvent) {
             }
             None => app.set_status("no rollout selected"),
         },
+        KeyCode::Char(c) if !is_chord(key) => act_on_rollout(app, c),
         _ => {}
+    }
+}
+
+/// Does nothing for a key the rollout's state doesn't allow, or a repeat of an
+/// action whose result isn't on screen yet.
+fn act_on_rollout(app: &mut App, c: char) {
+    let Some(r) = app.selected_rollout() else {
+        return;
+    };
+    let allowed = RolloutAction::allowed(&r.status);
+    let Some(&action) = allowed.iter().find(|a| a.key() == c) else {
+        return;
+    };
+    let (id, name) = (r.id, r.name.clone());
+    if app.rollout_action_pending(id, action) {
+        return;
+    }
+    match action {
+        RolloutAction::Approve | RolloutAction::Deny => {
+            app.mode = Mode::Remark {
+                action,
+                id,
+                name,
+                input: String::new(),
+            }
+        }
+        RolloutAction::Start | RolloutAction::Stop => {
+            app.mode = Mode::ConfirmRollout {
+                action,
+                id,
+                name,
+                remark: String::new(),
+            }
+        }
+        // No prompt: pausing has to be quick, and each undoes the other.
+        RolloutAction::Pause | RolloutAction::Resume => {
+            spawn_rollout_action(app, action, id, name, String::new());
+        }
     }
 }
 
@@ -107,13 +154,21 @@ fn pending_action(app: &App) -> Option<(String, i64)> {
 /// neither fires nor silently dismisses the prompt.
 fn handle_confirm(app: &mut App, key: KeyEvent) {
     match key.code {
-        KeyCode::Char('y') => match std::mem::replace(&mut app.mode, Mode::Normal) {
-            Mode::ConfirmCancel { cid, aid } => spawn_cancel(app, cid, aid),
-            Mode::ConfirmForce { cid, aid } => spawn_force(app, cid, aid),
-            Mode::ConfirmDeleteDs { id, label } => spawn_delete_ds(app, id, label),
-            Mode::ConfirmDeleteRollout { id, name } => spawn_delete_rollout(app, id, name),
-            _ => {}
-        },
+        KeyCode::Char('y') if !is_chord(key) => {
+            match std::mem::replace(&mut app.mode, Mode::Normal) {
+                Mode::ConfirmCancel { cid, aid } => spawn_cancel(app, cid, aid),
+                Mode::ConfirmForce { cid, aid } => spawn_force(app, cid, aid),
+                Mode::ConfirmDeleteDs { id, label } => spawn_delete_ds(app, id, label),
+                Mode::ConfirmDeleteRollout { id, name } => spawn_delete_rollout(app, id, name),
+                Mode::ConfirmRollout {
+                    action,
+                    id,
+                    name,
+                    remark,
+                } => spawn_rollout_action(app, action, id, name, remark),
+                _ => {}
+            }
+        }
         KeyCode::Char('n') | KeyCode::Esc => app.mode = Mode::Normal,
         _ => {}
     }
@@ -161,6 +216,43 @@ fn handle_tag_input(app: &mut App, key: KeyEvent) {
             app.mode = Mode::Normal;
             if !tag.is_empty() {
                 spawn_tag(app, cid, tag);
+            }
+        }
+        KeyCode::Backspace => {
+            input.pop();
+        }
+        KeyCode::Char(c) => input.push(c),
+        _ => {}
+    }
+}
+
+fn handle_remark(app: &mut App, key: KeyEvent) {
+    let Mode::Remark {
+        action,
+        id,
+        name,
+        input,
+    } = &mut app.mode
+    else {
+        return;
+    };
+    match key.code {
+        KeyCode::Esc => app.mode = Mode::Normal,
+        KeyCode::Enter => {
+            let (action, id) = (*action, *id);
+            let (name, remark) = (std::mem::take(name), std::mem::take(input));
+            // Denying is terminal, so it asks once more; approving only
+            // releases the rollout to `ready`.
+            if action == RolloutAction::Deny {
+                app.mode = Mode::ConfirmRollout {
+                    action,
+                    id,
+                    name,
+                    remark,
+                };
+            } else {
+                app.mode = Mode::Normal;
+                spawn_rollout_action(app, action, id, name, remark);
             }
         }
         KeyCode::Backspace => {
@@ -299,6 +391,33 @@ fn spawn_delete_rollout(app: &App, id: i64, name: String) {
             Ok(format!("deleted rollout {id} ({name})"))
         },
         Msg::Done,
+    );
+}
+
+/// An empty `remark` is left out, as in the console.
+fn spawn_rollout_action(
+    app: &mut App,
+    action: RolloutAction,
+    id: i64,
+    name: String,
+    remark: String,
+) {
+    app.begin_rollout_action(id, action);
+    app.set_status(format!("{} rollout {id} ({name})…", action.doing()));
+    let client = app.client.clone();
+    app.spawn(
+        async move {
+            match action {
+                RolloutAction::Approve | RolloutAction::Deny => {
+                    let remark = Some(remark.trim()).filter(|r| !r.is_empty());
+                    let approve = action == RolloutAction::Approve;
+                    api::rollouts::decide(&client, id, approve, remark).await?;
+                }
+                _ => api::rollouts::lifecycle(&client, id, action.verb()).await?,
+            }
+            Ok(format!("{} rollout {id} ({name})", action.done()))
+        },
+        move |r| Msg::RolloutDone(id, action, r),
     );
 }
 

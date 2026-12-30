@@ -283,6 +283,8 @@ $ raptorctl tui [--refresh <seconds>]   # default 5, 0 disables auto-refresh
 | `Tab` (in the `a` list) | change the action type: `forced` (the default each time the list opens), `soft`, `downloadonly` |
 | `Del` (in the `a` list) | delete the highlighted distribution set (`y` to confirm); refused while any action references it |
 | `Del` (rollouts focused) | delete the selected rollout, cancelling its in-flight actions at once (`y` to confirm) |
+| `s` / `p` / `u` / `x` (rollouts focused) | start / pause / resume / stop the selected rollout; start and stop ask first (`y` to confirm) |
+| `a` / `d` (rollouts focused) | approve / deny a rollout awaiting approval, with an optional remark; deny asks first (`y` to confirm) |
 | `t` | tag the selected target |
 | `c` / `f` | cancel / force the target's active action (`y` to confirm, `n`/`Esc` to back out) |
 | `r` | refresh now |
@@ -293,6 +295,11 @@ It respects `NO_COLOR`, works over SSH and inside tmux, and requires at least
 an 80x24 terminal.
 The assign list's title names the target and the action type. For `timeforced`
 or a maintenance window, use the [Management API](actions.md).
+The footer lists only the actions the selected rollout's state allows; `?` marks
+a rollout awaiting approval. If the state changed meanwhile, the server refuses
+and its error shows in the footer.
+Repeating a rollout action does nothing until the list shows its result; after
+an error you can try again at once.
 An active filter shows in the targets panel title once its targets have loaded.
 If the server refuses it, the list and title stay as they were and the prompt
 reopens with your text and the error. A failed or timed-out refresh (15 s) leaves `⚠ stale` in the header until that fetch succeeds again.
