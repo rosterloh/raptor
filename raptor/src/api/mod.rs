@@ -3,6 +3,7 @@
 
 pub mod ddi;
 pub mod diag;
+mod drain;
 pub mod mgmt;
 pub mod paging;
 

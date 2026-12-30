@@ -254,6 +254,12 @@ All answer `201` with `{"id": 17}`.
 | `404` | diagnostics is off, or the target does not exist (a report never registers one) |
 | `429` | the target's hourly crash or heartbeat limit is reached, or a crash's part is too large; nothing is stored. With `Retry-After` it is the hourly limit: send the report again after that many seconds. Without it a part is too large and never will fit: drop the report |
 
+raptor may refuse a report before it has all of it. It then discards up to 65 MiB
+of the rest, for at most 60 seconds, before it answers, so a client that sends
+everything first still gets the answer. Beyond that it answers and closes the
+connection, and the client may only see the connection break. A `401`, or any
+answer that comes before the `100 Continue` a client asked for, is not delayed.
+
 ### Sending a report again
 
 A device that got no answer can't tell whether its report arrived. Give each

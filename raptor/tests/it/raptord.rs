@@ -397,3 +397,15 @@ async fn a_stuck_report_does_not_block_the_others() {
     drive(&mut up, next - Duration::from_secs(1)).await;
     assert_eq!((rig.spooled(), rig.stored().await.1), (1, 2));
 }
+
+#[tokio::test]
+async fn an_oversized_report_is_dropped_on_the_first_try() {
+    let mut rig = Rig::new(|c| c.diagnostics.max_attachment_size = 64 * 1024).await;
+    create_target(&rig.app, "dev-1").await;
+    rig.start();
+    rig.crash(noise(8 << 20));
+    drive(&mut rig.uploader(""), Instant::now()).await;
+    let error = rig.last_error();
+    assert!(error.contains("the server answered 429"), "{error}");
+    assert_eq!((rig.spooled(), rig.stored().await), (0, (0, 0)));
+}

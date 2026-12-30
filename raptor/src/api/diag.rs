@@ -3,6 +3,7 @@
 //! DDI. Only routed when `[diagnostics]` is enabled, so a server without it
 //! answers these paths exactly as it did before they existed.
 
+use crate::api::drain::{self, drain_before_answer};
 use crate::domain::artifact::BlobClaim;
 use crate::domain::diagnostics::{
     COREDUMP, CrashBlobs, CrashManifest, CrashShas, RebootBody, STACKTRACE, assert_crash_quota,
@@ -24,12 +25,20 @@ use axum::routing::post;
 use raptor_api_types::DiagnosticReportCreated;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use tracing::Instrument;
 
 const MANIFEST_MAX: u64 = 64 * 1024;
 const LOG_MAX: u64 = 1024 * 1024;
 /// Room for the multipart framing around the parts.
 const FRAMING_MAX: u64 = 64 * 1024;
+/// What is read of an upload after refusing it, so that the device gets to see
+/// the answer: the largest report the default limits allow, which takes 60 s at
+/// 9 Mbit/s. Clients commonly give up after 300 s, and need the answer before.
+const DRAIN: drain::Limits = drain::Limits {
+    bytes: 2 * 32 * 1024 * 1024 + MANIFEST_MAX + LOG_MAX + FRAMING_MAX,
+    time: Duration::from_secs(60),
+};
 
 pub fn router(state: AppState) -> Router<AppState> {
     if !state.cfg.diagnostics.enabled {
@@ -60,6 +69,8 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/{tenant}/diag/v1/{controllerId}/heartbeats",
             post(post_heartbeat),
         )
+        // Inside the authentication: strangers get their answer right away.
+        .route_layer(middleware::from_fn_with_state(DRAIN, drain_before_answer))
         .route_layer(middleware::from_fn_with_state(
             state,
             crate::auth::ddi::ddi_auth,
