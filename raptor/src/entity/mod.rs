@@ -18,6 +18,7 @@ pub mod ds_module;
 pub mod ds_tag;
 pub mod ds_tag_assignment;
 pub mod ds_type_module;
+pub mod heartbeat;
 pub mod reboot_report;
 pub mod rollout;
 pub mod rollout_group;

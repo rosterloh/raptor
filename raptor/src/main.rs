@@ -206,6 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Ok(s) => tracing::info!(
                                 crashes = s.crashes,
                                 reboots = s.reboots,
+                                heartbeats = s.heartbeats,
                                 blobs = s.blobs,
                                 "diagnostics retention sweep"
                             ),

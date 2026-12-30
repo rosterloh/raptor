@@ -30,8 +30,9 @@ SoftwareModuleType        DistributionSetType
 - **CrashReport** / **RebootReport** — what a device sent under
   [`[diagnostics]`](../guides/diagnostics.md). A crash's core, stacktrace and log are
   blobs in the artifact store, counted as references alongside artifact rows.
+- **Heartbeat** — a device's account of an interval it was up, with its metrics.
 - **CrashGroup** — crash reports with the same signature. Its totals outlive the
-  reports. Next to it, raptor keeps one row of estimated uptime and crash counts
+  reports. Next to it, raptor keeps one row of uptime and crash counts
   per target and set, for a set's
   [crash-free hours](../guides/diagnostics.md#crash-free-hours).
 - **SoftwareModule** — a named, versioned unit of a seeded type (`os`,

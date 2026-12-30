@@ -8,6 +8,7 @@ use crate::domain::diagnostics::{
     COREDUMP, CrashBlobs, CrashManifest, CrashShas, RebootBody, STACKTRACE, assert_crash_quota,
     first_crash, log_repeated_crash, record_crash, record_reboot,
 };
+use crate::domain::heartbeat::{HeartbeatBody, record_heartbeat};
 use crate::entity::{crash_report, target};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -54,6 +55,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/{tenant}/diag/v1/{controllerId}/reboots",
             post(post_reboot),
+        )
+        .route(
+            "/{tenant}/diag/v1/{controllerId}/heartbeats",
+            post(post_heartbeat),
         )
         .route_layer(middleware::from_fn_with_state(
             state,
@@ -294,6 +299,18 @@ async fn post_reboot(
     let b: RebootBody = parse_json("reboot report", &body)?;
     b.validate()?;
     let id = record_reboot(&st, &t, b).await?.id;
+    Ok((StatusCode::CREATED, Json(DiagnosticReportCreated { id })))
+}
+
+async fn post_heartbeat(
+    State(st): State<AppState>,
+    Path((_tenant, cid)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<DiagnosticReportCreated>), AppError> {
+    let t = crate::api::mgmt::targets::find_by_cid(&st.db, &cid).await?;
+    let b: HeartbeatBody = parse_json("heartbeat", &body)?;
+    b.validate()?;
+    let id = record_heartbeat(&st, &t, b).await?;
     Ok((StatusCode::CREATED, Json(DiagnosticReportCreated { id })))
 }
 

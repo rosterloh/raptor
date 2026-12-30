@@ -19,6 +19,12 @@ pub struct Model {
     pub hour: i64,
     pub hour_ms: i64,
     pub hour_crashed: bool,
+    /// JSON list of the `[from, to]` spans already counted as uptime, on
+    /// raptor's clock; see `domain::health::Spans`.
+    #[sea_orm(column_type = "Text")]
+    pub counted: String,
+    /// Until then the target's uptime comes from heartbeats, not from contacts.
+    pub measured_until: i64,
     /// Bumped by every write, so concurrent contacts can't credit twice.
     pub version: i64,
     /// Tenant this row belongs to — see `target::Model::tenant` for the rationale.

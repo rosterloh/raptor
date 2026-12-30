@@ -162,7 +162,7 @@ intervals.
 
 ## `[diagnostics]` — crash and reboot reports
 
-Lets devices send crash and reboot reports, kept per target. A raptor
+Lets devices send crash and reboot reports and heartbeats, kept per target. A raptor
 extension, so nothing here is reported on `/rest/v1/system/configs`. See
 [Crash & Reboot Reports](../guides/diagnostics.md) for the device side.
 
@@ -173,8 +173,10 @@ answer `404`.
 |---|---|---|---|
 | `enabled` | bool | `false` | accept reports, track uptime for [crash-free hours](../guides/diagnostics.md#crash-free-hours) and run the retention sweep |
 | `max_crashes_per_hour` | integer | `10` | crash reports stored per target in any hour; the next is `429` with `Retry-After` |
+| `max_heartbeats_per_hour` | integer | `200` | [heartbeats](ddi-api.md#heartbeat-body) stored per target in any hour; the next is `429` with `Retry-After`. Enough for a device that was offline for a week to catch up at once |
 | `max_attachment_size` | integer (bytes) | `33554432` (32 MiB) | largest core or stacktrace, each, as uploaded (compressed); beyond it is `429` |
-| `retention_days` | integer | `30` | how long a report is kept, from when raptor received it; also how long a crash group is kept after it was last seen |
+| `retention_days` | integer | `30` | how long a crash or reboot report is kept, from when raptor received it; also how long a crash group is kept after it was last seen |
+| `heartbeat_retention_days` | integer | `14` | how long a heartbeat is kept. The hours it counted for stay |
 | `max_total_bytes` | integer (bytes) | `1073741824` (1 GiB) | crash data kept across **all** targets; the oldest reports go first |
 | `interval_secs` | integer | `3600` | how often the retention sweep runs |
 
@@ -188,14 +190,15 @@ max_attachment_size = 8388608   # 8 MiB
 retention_days = 14
 ```
 
-- The limits and `retention_days` go by raptor's clock, not the device's, which
+- The limits and retention go by raptor's clock, not the device's, which
   may be wrong after a reset.
 - `max_total_bytes` is enforced by the sweep, so storage can pass it until the
   next one. It adds up attachment and log sizes; a file two reports share is
   stored once but counted twice. Because it is shared, one crashing device can
   push out others' reports; `max_crashes_per_hour` limits how fast.
 - Reboot reports are a few dozen bytes each, have no hourly limit and only
-  expire by age.
+  expire by age. A heartbeat is a few hundred bytes, mostly its metrics: one an
+  hour from 1000 devices is 336,000 rows in 14 days.
 - Tracking uptime adds a small read and write to every poll. If the database
   can't keep up, raptor gives up on it after a quarter of a second, logs a
   warning and answers the poll as usual.
