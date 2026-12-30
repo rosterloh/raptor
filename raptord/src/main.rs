@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use raptord::config::Config;
+use raptord::coredump::Collector;
 use raptord::spool::Spool;
 use raptord::status;
 use raptord::uploader::Uploader;
@@ -24,7 +25,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Upload spooled reports until stopped (the systemd service)
+    /// Collect crashes and upload reports until stopped (the systemd service)
     Run,
     /// Show the spooled reports, the last upload and the last error
     Status,
@@ -50,6 +51,11 @@ fn main() -> ExitCode {
 fn run(cfg: Config) -> Result<(), String> {
     let spool = Spool::open(cfg.spool.clone())
         .map_err(|e| format!("opening {}: {e}", cfg.spool.dir.display()))?;
+    if cfg.coredump.enabled {
+        let collector = Collector::new(&cfg, spool.clone()).map_err(|e| e.to_string())?;
+        // Ends with the process. What it was working on is done again next time.
+        std::thread::spawn(|| collector.run());
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -41,7 +41,8 @@ fn sigterm_ends_an_upload_at_once_and_keeps_the_report() {
     // Takes the request and never answers.
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = format!(
-        "url = \"http://{}\"\ncontroller_id = \"dev-1\"\n[spool]\ndir = {dir:?}\n\
+        "url = \"http://{}\"\ncontroller_id = \"dev-1\"\n\
+         [coredump]\nenabled = false\n[spool]\ndir = {dir:?}\n\
          min_free_bytes = 0\n[upload]\ninitial_delay_secs = 0\n",
         server.local_addr().unwrap()
     );

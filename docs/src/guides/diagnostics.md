@@ -88,9 +88,15 @@ Put `kernel.core_pattern = |/usr/local/sbin/raptor-crash %P %s %t` in
 
 ## Send crashes from `systemd-coredump`
 
-Where `systemd-coredump` already collects cores, leave it in place and forward
-what it records. It has also unwound the crash, so the script sends the core and
-the stacktrace in one report. This needs `jq`:
+Where `systemd-coredump` already collects cores, leave it in place and run
+[`raptord`](../reference/raptord.md) next to it. It sends each crash with its core and
+stacktrace, also those from while it was stopped or the device was offline.
+
+> To keep cores, and so the memory of your programs, on the device, set
+> `attach_core = false` in its [`[coredump]` section](../reference/raptord.md#configuration).
+
+Where `raptord` can't run, this script does the basics. It misses crashes while it
+isn't running and doesn't retry an upload. It needs `jq`:
 
 ```sh
 #!/bin/sh

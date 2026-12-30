@@ -18,6 +18,11 @@ pub struct Config {
     pub target_token_file: Option<PathBuf>,
     pub gateway_token: Option<String>,
     pub gateway_token_file: Option<PathBuf>,
+    /// Holds the version of what the device runs. Without it, `VERSION_ID` of
+    /// `/etc/os-release` counts.
+    pub software_version_file: Option<PathBuf>,
+    #[serde(default)]
+    pub coredump: CoredumpConfig,
     #[serde(default)]
     pub spool: SpoolConfig,
     #[serde(default)]
@@ -33,6 +38,28 @@ fn server_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Url, D::Error> {
 
 fn default_tenant() -> String {
     "DEFAULT".into()
+}
+
+/// Crashes from `systemd-coredump`.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CoredumpConfig {
+    pub enabled: bool,
+    /// A core holds the memory of the process. Off, only the stacktrace is sent.
+    pub attach_core: bool,
+    /// Further crashes are dropped. `0` turns the limit off.
+    pub max_per_hour: usize,
+}
+
+impl Default for CoredumpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            attach_core: true,
+            // Below raptor's default `max_crashes_per_hour` of 10.
+            max_per_hour: 5,
+        }
+    }
 }
 
 /// `0` turns a limit off.
