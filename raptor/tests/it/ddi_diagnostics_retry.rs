@@ -4,7 +4,7 @@
 use crate::common::{
     self, app_on, assign, blob_exists, body_json, create_module, create_target, fake_core,
     fresh_db, multipart_parts, multipart_upload, post_crash, req, set_installed, setup_diagnostics,
-    status,
+    status, stop_clock,
 };
 use axum::Router;
 use axum::body::Body;
@@ -440,6 +440,7 @@ async fn attribution_without_an_installed_set_or_with_equal_versions() {
 
 #[tokio::test]
 async fn a_crash_on_the_pending_set_leaves_the_installed_ones_clock_alone() {
+    let _stopped = stop_clock();
     let (app, st) = setup_diagnostics(|_| {}).await;
     let (old, new) = mid_update(&app, &st).await;
     let poll = || common::ddi_get("/DEFAULT/controller/v1/dev-1");

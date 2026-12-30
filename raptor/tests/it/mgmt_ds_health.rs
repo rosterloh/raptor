@@ -3,7 +3,7 @@
 
 use crate::common::{
     self, assign, body_json, create_ds, create_target, ddi_get, fake_core, post_crash, req,
-    set_installed, setup_diagnostics, status,
+    set_installed, setup_diagnostics, status, stop_clock,
 };
 use axum::Router;
 use axum::body::Body;
@@ -14,7 +14,7 @@ use raptor::state::AppState;
 use sea_orm::sea_query::ExprTrait;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
 const MIN_MS: i64 = 60_000;
@@ -66,6 +66,7 @@ async fn running(app: &Router, st: &AppState, cid: &str) -> i64 {
 
 #[tokio::test]
 async fn counts_polled_time_and_no_percentage_before_it() {
+    let _stopped = stop_clock();
     let (app, st) = setup_diagnostics(|_| {}).await;
     let ds = create_ds(&app, "idle").await;
     let empty = json!({
@@ -94,6 +95,7 @@ async fn counts_polled_time_and_no_percentage_before_it() {
 
 #[tokio::test]
 async fn crashes_and_abnormal_reboots_spoil_the_hour() {
+    let _stopped = stop_clock();
     let (app, st) = setup_diagnostics(|_| {}).await;
     let ds = running(&app, &st, "dev-1").await;
     rewind(&st, 10).await;
@@ -125,6 +127,7 @@ async fn crashes_and_abnormal_reboots_spoil_the_hour() {
 /// The success report ends the old set's uptime, not the poll after it.
 #[tokio::test]
 async fn installing_a_set_splits_the_interval() {
+    let _stopped = stop_clock();
     let (app, st) = setup_diagnostics(|_| {}).await;
     let old = running(&app, &st, "dev-1").await;
     let new = create_ds(&app, "new").await;
@@ -145,6 +148,7 @@ async fn installing_a_set_splits_the_interval() {
 
 #[tokio::test]
 async fn deleting_a_target_or_set_deletes_its_health() {
+    let _stopped = stop_clock();
     let (app, st) = setup_diagnostics(|_| {}).await;
     let ds = running(&app, &st, "dev-1").await;
     rewind(&st, 10).await;
@@ -161,16 +165,6 @@ async fn deleting_a_target_or_set_deletes_its_health() {
     let del = req("DELETE", "/rest/v1/targets/dev-2", None);
     assert_eq!(status(&app, del).await, StatusCode::OK);
     assert_minutes(&health(&app, ds).await, "operationalHours", 0.0);
-}
-
-/// Stops tokio's clock until the returned sender is dropped, so a slow database
-/// can't make a poll give up on its tracking write.
-fn stop_clock() -> mpsc::Sender<()> {
-    let (running, dropped) = mpsc::channel();
-    // A paused clock skips ahead when nothing runs, except during a blocking task.
-    tokio::task::spawn_blocking(move || dropped.recv());
-    tokio::time::pause();
-    running
 }
 
 /// Contacts arriving together must not each credit the same interval.
@@ -215,6 +209,7 @@ async fn poll_sql(enabled: bool) -> Vec<String> {
 
 #[tokio::test]
 async fn polling_does_no_extra_work_while_diagnostics_is_off() {
+    let _stopped = stop_clock();
     let tracking = |s: &String| s.contains("target_uptime") || s.contains("ds_health");
     let off = poll_sql(false).await;
     assert!(!off.is_empty(), "the callback sees the poll's own queries");

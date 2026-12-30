@@ -18,6 +18,7 @@ jobs:
 
   test-sqlite:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       # rust-toolchain.toml is the single source of truth: this installs the
@@ -38,6 +39,7 @@ jobs:
   # padding numbers with low-value tests over testing edge cases.
   coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
@@ -101,6 +103,7 @@ jobs:
 
   test-postgres:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -133,6 +136,7 @@ jobs:
   # release can't break CI on its own; bump it with mise.toml's test-s3 task.
   test-s3:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       # rust-toolchain.toml is the single source of truth: this installs the
