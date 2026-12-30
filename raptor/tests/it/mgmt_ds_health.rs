@@ -14,7 +14,7 @@ use raptor::state::AppState;
 use sea_orm::sea_query::ExprTrait;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use tower::ServiceExt;
 
 const MIN_MS: i64 = 60_000;
@@ -163,9 +163,20 @@ async fn deleting_a_target_or_set_deletes_its_health() {
     assert_minutes(&health(&app, ds).await, "operationalHours", 0.0);
 }
 
+/// Stops tokio's clock until the returned sender is dropped, so a slow database
+/// can't make a poll give up on its tracking write.
+fn stop_clock() -> mpsc::Sender<()> {
+    let (running, dropped) = mpsc::channel();
+    // A paused clock skips ahead when nothing runs, except during a blocking task.
+    tokio::task::spawn_blocking(move || dropped.recv());
+    tokio::time::pause();
+    running
+}
+
 /// Contacts arriving together must not each credit the same interval.
 #[tokio::test]
 async fn simultaneous_contacts_credit_an_interval_once() {
+    let _stopped = stop_clock();
     let (app, st) = setup_diagnostics(|_| {}).await;
     let ds = running(&app, &st, "dev-1").await;
     for round in 1..=5 {
