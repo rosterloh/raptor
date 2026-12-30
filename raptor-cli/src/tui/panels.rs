@@ -2,7 +2,7 @@
 //! mutates and never blocks (tui-design skill: layout stays fixed, only
 //! content changes).
 
-use super::app::{App, Focus, Mode};
+use super::app::{App, Focus, Mode, RolloutAction};
 use super::theme::{Theme, status_color, status_glyph};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap,
 };
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -103,6 +104,28 @@ pub fn draw(f: &mut Frame, app: &mut App, theme: &Theme) {
             area,
             &format!("delete rollout {id} ({name}) and cancel its in-flight updates? (y/n)"),
         ),
+        Mode::Remark {
+            action,
+            id,
+            name,
+            input,
+        } => {
+            // 58 columns fit between the prompt's corners, less the padding.
+            let title = name_rollout(action.verb(), *id, name, " · optional remark", 56);
+            draw_prompt(f, theme, area, &title, input, None);
+        }
+        Mode::ConfirmRollout {
+            action, id, name, ..
+        } => {
+            let consequence = match action {
+                RolloutAction::Stop => " and cancel its in-flight updates? (y/n)",
+                RolloutAction::Deny => "? it can never be started (y/n)",
+                _ => "? (y/n)",
+            };
+            let max = usize::from(area.width) - 2;
+            let text = name_rollout(action.verb(), *id, name, consequence, max);
+            draw_confirm(f, theme, area, &text);
+        }
         Mode::ConfirmDeleteDs { id, label } => draw_confirm(
             f,
             theme,
@@ -254,6 +277,7 @@ fn draw_rollouts(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 "paused" => "‖",
                 "finished" => "✓",
                 "stopping" | "stopped" => "✕",
+                "waiting_for_approval" => "?",
                 _ => "○",
             };
             let s = &r.total_targets_per_status;
@@ -394,24 +418,33 @@ fn ago(ms: i64, now_ms: i64) -> String {
 }
 
 /// The keys that work in the current mode, not just in Normal.
-fn hints(mode: &Mode, focus: Focus) -> &'static str {
-    match mode {
-        Mode::Normal if focus == Focus::Rollouts => {
-            "[Tab] targets  [↑↓] move  [Del] delete  [r]efresh  [?]help  [q]uit"
+fn hints(app: &App) -> Cow<'static, str> {
+    let text = match &app.mode {
+        Mode::Normal if app.focus == Focus::Rollouts => {
+            let actions = app
+                .selected_rollout()
+                .map_or(&[][..], |r| RolloutAction::allowed(&r.status));
+            let actions: String = actions.iter().map(|a| format!("{} ", a.hint())).collect();
+            return format!("{actions}[Del] delete [↑↓] move [r]efresh [Tab] [?]help [q]uit")
+                .into();
         }
         Mode::Normal => {
             "[q]uit [/]search [a]ssign [c]ancel [f]orce [t]ag [y]ank [r]efresh [Tab] [?]help"
         }
-        Mode::Search { .. } | Mode::TagInput { .. } => "[Enter] apply  [Esc] cancel",
+        Mode::Search { .. } | Mode::TagInput { .. } | Mode::Remark { .. } => {
+            "[Enter] apply  [Esc] cancel"
+        }
         Mode::Assign { .. } => {
             "[↑↓] move  [Tab] action type  [Enter] assign  [Del] delete set  [Esc] cancel"
         }
         Mode::ConfirmCancel { .. }
         | Mode::ConfirmForce { .. }
         | Mode::ConfirmDeleteDs { .. }
-        | Mode::ConfirmDeleteRollout { .. } => "[y] confirm  [n/Esc] back out",
+        | Mode::ConfirmDeleteRollout { .. }
+        | Mode::ConfirmRollout { .. } => "[y] confirm  [n/Esc] back out",
         Mode::Help => "any key closes",
-    }
+    };
+    text.into()
 }
 
 /// The status message leads so a narrow terminal clips the hints, not it.
@@ -424,7 +457,7 @@ fn draw_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         ));
     }
     spans.push(Span::styled(
-        hints(&app.mode, app.focus),
+        hints(app),
         Style::default().fg(theme.fg_muted),
     ));
     f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -450,6 +483,14 @@ fn shorten(s: &str, max: usize) -> String {
     }
     chars.insert(chars.len().div_ceil(2), '…');
     chars.into_iter().collect()
+}
+
+/// `{verb} rollout {id} ({name}){tail}` within `max` columns: a long name gives
+/// way, so the tail is always on screen.
+fn name_rollout(verb: &str, id: i64, name: &str, tail: &str, max: usize) -> String {
+    let fixed = Span::raw(format!("{verb} rollout {id} (){tail}")).width();
+    let name = shorten(name, max.saturating_sub(fixed));
+    format!("{verb} rollout {id} ({name}){tail}")
 }
 
 fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
@@ -498,7 +539,7 @@ fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 }
 
 fn draw_help_modal(f: &mut Frame, theme: &Theme, area: Rect) {
-    let rect = centered(area, 50, 17);
+    let rect = centered(area, 50, 19);
     f.render_widget(Clear, rect);
     let lines = [
         "↑↓ / j k   move selection",
@@ -512,6 +553,8 @@ fn draw_help_modal(f: &mut Frame, theme: &Theme, area: Rect) {
         "f          force the active action",
         "Tab        switch between targets and rollouts",
         "Del        delete the highlighted set / rollout",
+        "s p u x    rollout: start, pause, resume, stop",
+        "a d        rollout: approve, deny",
         "r          refresh now",
         "q          quit",
         "",
@@ -537,7 +580,11 @@ fn draw_prompt(
     let [input_area, error_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(block.inner(rect));
     f.render_widget(block, rect);
-    f.render_widget(Paragraph::new(format!("{input}_")), input_area);
+    let line = Line::from(format!("{input}_"));
+    // Text wider than the prompt scrolls, so what is being typed stays visible.
+    let hidden = line.width().saturating_sub(input_area.width.into());
+    let hidden = u16::try_from(hidden).unwrap_or(u16::MAX);
+    f.render_widget(Paragraph::new(line).scroll((0, hidden)), input_area);
     if let Some(error) = error {
         f.render_widget(
             Paragraph::new(error)
@@ -740,6 +787,7 @@ mod tests {
         app.mode = Mode::Help;
         let s = screen(&mut app, 80, 24);
         assert!(s.contains("in the assign list: next action type"), "{s}");
+        assert!(s.contains("rollout: start, pause, resume, stop"), "{s}");
         assert!(s.contains("press any key to close"), "{s}");
     }
 
@@ -810,6 +858,225 @@ mod tests {
             rollout(2, "r2"),
         ])));
         assert_eq!(app.selected_rollout().map(|r| r.id), Some(2));
+    }
+
+    fn rollout_in(id: i64, status: &str) -> raptor_api_types::RolloutRest {
+        let mut r = rollout(id, &format!("r{id}"));
+        r.status = status.into();
+        r
+    }
+
+    /// An app against `target_server` with rollouts focused and `r2`, in
+    /// `status`, selected.
+    fn app_on_rollout(
+        status: &str,
+    ) -> (
+        App,
+        tokio::sync::mpsc::UnboundedReceiver<Msg>,
+        std::sync::mpsc::Receiver<String>,
+    ) {
+        let (url, paths) = target_server();
+        let (mut app, msgs) = app_at(url);
+        app.handle_msg(Msg::Rollouts(Ok(vec![
+            rollout_in(1, "running"),
+            rollout_in(2, status),
+        ])));
+        app.toggle_focus();
+        app.select_rollout(1);
+        (app, msgs, paths)
+    }
+
+    /// Sends each char as a key; `\n` is Enter and `\x1b` is Esc.
+    fn type_keys(app: &mut App, keys: &str) {
+        use crossterm::event::KeyCode;
+        for c in keys.chars() {
+            handle_key(
+                app,
+                key(match c {
+                    '\n' => KeyCode::Enter,
+                    '\x1b' => KeyCode::Esc,
+                    c => KeyCode::Char(c),
+                }),
+            );
+        }
+    }
+
+    /// The one request the keys sent, once it has been answered.
+    async fn rollout_request(
+        msgs: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
+        paths: &std::sync::mpsc::Receiver<String>,
+    ) -> String {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), msgs.recv())
+            .await
+            .expect("no request sent");
+        assert!(matches!(msg, Some(Msg::Done(_))));
+        let paths: Vec<_> = paths.try_iter().collect();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        paths[0].clone()
+    }
+
+    fn requests_in_flight() -> usize {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    }
+
+    #[tokio::test]
+    async fn each_state_offers_exactly_its_actions() {
+        const HINTS: [(char, &str); 6] = [
+            ('a', "[a]pprove"),
+            ('d', "[d]eny"),
+            ('s', "[s]tart"),
+            ('p', "[p]ause"),
+            ('u', "[u] resume"),
+            ('x', "[x] stop"),
+        ];
+        for (status, allowed) in [
+            ("waiting_for_approval", "ad"),
+            ("ready", "s"),
+            ("running", "px"),
+            ("paused", "ux"),
+            ("approval_denied", ""),
+            ("stopping", ""),
+            ("stopped", ""),
+            ("finished", ""),
+        ] {
+            for (c, hint) in HINTS {
+                let (mut app, _msgs, _paths) = app_on_rollout(status);
+                let before = requests_in_flight();
+                let s = screen(&mut app, 80, 24);
+                assert_eq!(s.contains(hint), allowed.contains(c), "{status} {c}: {s}");
+                assert!(s.contains("[q]uit"), "hints are clipped: {s}");
+
+                type_keys(&mut app, &c.to_string());
+                let acted = !matches!(app.mode, Mode::Normal) || requests_in_flight() > before;
+                assert_eq!(acted, allowed.contains(c), "{status} {c}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rollout_actions_send_their_request() {
+        for (status, keys, want) in [
+            ("ready", "sy", "start"),
+            ("running", "p", "pause"),
+            ("running", "xy", "stop"),
+            ("paused", "u", "resume"),
+            ("paused", "xy", "stop"),
+            ("waiting_for_approval", "a\n", "approve"),
+            (
+                "waiting_for_approval",
+                "aok by ops\n",
+                "approve?remark=ok%20by%20ops",
+            ),
+            ("waiting_for_approval", "d \ny", "deny"),
+            ("waiting_for_approval", "dbad\ny", "deny?remark=bad"),
+        ] {
+            let (mut app, mut msgs, paths) = app_on_rollout(status);
+            type_keys(&mut app, keys);
+            assert!(matches!(app.mode, Mode::Normal), "{status} {keys:?}");
+            let path = rollout_request(&mut msgs, &paths).await;
+            assert_eq!(path, format!("/rest/v1/rollouts/2/{want}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn backing_out_of_a_rollout_action_sends_nothing() {
+        for (status, keys) in [
+            ("ready", "sn"),
+            ("running", "x\x1b"),
+            ("waiting_for_approval", "aok\x1b"),
+            ("waiting_for_approval", "dbad\x1b"),
+            ("waiting_for_approval", "dbad\nn"),
+        ] {
+            let (mut app, _msgs, _paths) = app_on_rollout(status);
+            let prompt = &keys[..1];
+            type_keys(&mut app, prompt);
+            let s = screen(&mut app, 80, 24);
+            assert!(s.contains("rollout 2 (r2)"), "the prompt names it: {s}");
+            type_keys(&mut app, &keys[1..]);
+            assert!(matches!(app.mode, Mode::Normal), "{status} {keys:?}");
+            assert_eq!(requests_in_flight(), 0, "{status} {keys:?}");
+            assert!(app.status.is_none());
+        }
+    }
+
+    /// A refresh that drops the rollout puts another one under the cursor; the
+    /// action still goes to the one chosen.
+    #[tokio::test]
+    async fn rollout_action_ignores_a_selection_that_moved() {
+        for (status, open, confirm, want) in [
+            ("ready", "s", "y", "start"),
+            ("running", "p", "", "pause"),
+            ("running", "x", "y", "stop"),
+            ("waiting_for_approval", "a", "ok\n", "approve?remark=ok"),
+            ("waiting_for_approval", "d", "\ny", "deny"),
+        ] {
+            let (mut app, mut msgs, paths) = app_on_rollout(status);
+            type_keys(&mut app, open);
+            app.handle_msg(Msg::Rollouts(Ok(vec![
+                rollout_in(3, status),
+                rollout_in(4, status),
+            ])));
+            assert_eq!(app.selected_rollout().map(|r| r.id), Some(4));
+            type_keys(&mut app, confirm);
+            let path = rollout_request(&mut msgs, &paths).await;
+            assert_eq!(path, format!("/rest/v1/rollouts/2/{want}"));
+        }
+    }
+
+    /// The server has the last word when the state changed meanwhile; its error
+    /// shows, and the rollouts are fetched again so the footer catches up.
+    #[tokio::test]
+    async fn refused_rollout_action_shows_the_error_and_refetches() {
+        let (mut app, _msgs, _paths) = app_on_rollout("running");
+        let refusal = "cannot pause rollout in status stopped (HTTP 400)";
+        app.handle_msg(Msg::Done(Err(anyhow::anyhow!(refusal))));
+        assert!(screen(&mut app, 80, 24).contains(refusal));
+        assert_eq!(requests_in_flight(), 1);
+    }
+
+    #[tokio::test]
+    async fn rollout_prompts_fit_a_long_name_and_remark_at_the_minimum_size() {
+        let name = format!("gateway-{}-eu1", "x".repeat(60));
+        for (keys, status, tail) in [
+            (
+                "x",
+                "running",
+                "-eu1) and cancel its in-flight updates? (y/n)",
+            ),
+            (
+                "d\n",
+                "waiting_for_approval",
+                "-eu1)? it can never be started (y/n)",
+            ),
+            ("a", "waiting_for_approval", "-eu1) · optional remark"),
+        ] {
+            let mut app = test_app();
+            let mut r = rollout(2, &name);
+            r.status = status.into();
+            app.handle_msg(Msg::Rollouts(Ok(vec![r])));
+            app.toggle_focus();
+            type_keys(&mut app, keys);
+            let s = screen(&mut app, 80, 24);
+            assert!(s.contains("rollout 2 (gate") && s.contains(tail), "{s}");
+            if keys == "a" {
+                type_keys(&mut app, &format!("{}the end", "y".repeat(80)));
+                let s = screen(&mut app, 80, 24);
+                assert!(s.contains("the end_"), "{s}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_for_approval_has_its_own_glyph() {
+        let mut app = app_with_rollouts(vec![
+            rollout_in(1, "waiting_for_approval"),
+            rollout_in(2, "ready"),
+        ]);
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("? r1 waiting_for_approval"), "{s}");
+        assert!(s.contains("○ r2 ready"), "{s}");
     }
 
     /// Del in the picker asks first, about the set highlighted after the filter,

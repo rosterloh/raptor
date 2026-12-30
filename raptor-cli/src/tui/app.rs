@@ -38,9 +38,82 @@ pub enum Focus {
     Rollouts,
 }
 
-/// Modes that act on a target carry its controller ID, captured when the
-/// mode opened: a refresh while the prompt is up can drop or reorder rows, and
-/// the action must still land on the target the operator chose.
+/// What the operator can do to a rollout besides deleting it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RolloutAction {
+    Approve,
+    Deny,
+    Start,
+    Pause,
+    Resume,
+    Stop,
+}
+
+impl RolloutAction {
+    /// The console's rules (`raptor-ui/src/pages/rollout_detail.rs`). The
+    /// server also stops rollouts that never ran; neither client offers that.
+    pub fn allowed(status: &str) -> &'static [Self] {
+        match status {
+            "waiting_for_approval" => &[Self::Approve, Self::Deny],
+            "ready" => &[Self::Start],
+            "running" => &[Self::Pause, Self::Stop],
+            "paused" => &[Self::Resume, Self::Stop],
+            _ => &[],
+        }
+    }
+
+    /// Pause and resume have separate keys: with a toggle, a refresh just
+    /// before the keypress could turn one into the other.
+    pub fn key(self) -> char {
+        match self {
+            Self::Approve => 'a',
+            Self::Deny => 'd',
+            Self::Start => 's',
+            Self::Pause => 'p',
+            Self::Resume => 'u',
+            Self::Stop => 'x',
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Approve => "[a]pprove",
+            Self::Deny => "[d]eny",
+            Self::Start => "[s]tart",
+            Self::Pause => "[p]ause",
+            Self::Resume => "[u] resume",
+            Self::Stop => "[x] stop",
+        }
+    }
+
+    /// The word in prompts, and the endpoint's last path segment.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Deny => "deny",
+            Self::Start => "start",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Stop => "stop",
+        }
+    }
+
+    pub fn done(self) -> &'static str {
+        match self {
+            Self::Approve => "approved",
+            Self::Deny => "denied",
+            Self::Start => "started",
+            Self::Pause => "paused",
+            Self::Resume => "resumed",
+            // It stays `stopping` until its devices acknowledge the cancel.
+            Self::Stop => "stopping",
+        }
+    }
+}
+
+/// Modes that act on a target or rollout carry its ID, captured when the mode
+/// opened: a refresh while the prompt is up can drop or reorder rows, and the
+/// action must still land on the one the operator chose.
 pub enum Mode {
     Normal,
     Search {
@@ -78,6 +151,19 @@ pub enum Mode {
     ConfirmDeleteRollout {
         id: i64,
         name: String,
+    },
+    /// Optional remark for an approve or deny.
+    Remark {
+        action: RolloutAction,
+        id: i64,
+        name: String,
+        input: String,
+    },
+    ConfirmRollout {
+        action: RolloutAction,
+        id: i64,
+        name: String,
+        remark: String,
     },
     Help,
 }
@@ -342,7 +428,12 @@ impl App {
                 self.set_status(msg);
                 self.refresh_all();
             }
-            Msg::Done(Err(e)) => self.set_status(format!("error: {e}")),
+            Msg::Done(Err(e)) => {
+                self.set_status(format!("error: {e}"));
+                // A refusal often means the rollout's state moved on, and the
+                // footer offers actions by state.
+                self.fetch_rollouts();
+            }
         }
     }
 

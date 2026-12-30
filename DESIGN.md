@@ -197,7 +197,7 @@ operator's terminal theme. Only `theme.rs` names a colour.
 | `success` / `warning` / `error` / `info` | Green / Yellow / Red / Blue | `ok` / `pend` / `err` / `info` |
 
 - Status glyphs: `●` in sync, `◐` pending, `✕` error, `○` registered (`info`
-  colour) or unknown (`fg_muted`).
+  colour) or unknown (`fg_muted`). A rollout awaiting approval is `?`.
 - `NO_COLOR` sets every slot to `Reset`. Selection is already reverse video, so
   nothing else changes.
 - Every bordered panel goes through `panel()`. The panel holding the selection
