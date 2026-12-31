@@ -777,11 +777,11 @@ fn diagnostics_shapes() {
         "attachmentSha256": "00", "createdAt": 6, "_links": {}
     }));
     round_trip::<RebootReportRest>(json!({
-        "id": 1, "reason": "hardware_watchdog", "bootId": "b1", "time": 5, "createdAt": 6
+        "id": 1, "reason": "hardware_watchdog", "abnormal": true, "bootId": "b1", "time": 5, "createdAt": 6
     }));
     round_trip::<RebootReportRest>(json!({
-        "id": 1, "reason": "power_on", "bootId": "b1", "time": 5, "softwareVersion": "1.4.0",
-        "createdAt": 6
+        "id": 1, "reason": "power_on", "abnormal": false, "bootId": "b1", "time": 5,
+        "softwareVersion": "1.4.0", "createdAt": 6
     }));
     round_trip::<HeartbeatRest>(json!({
         "id": 1, "bootId": "b1", "time": 5, "durationMs": 3600000, "uptimeMs": 86400000,

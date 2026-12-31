@@ -283,6 +283,7 @@ pub fn reboot_report_rest(
     raptor_api_types::RebootReportRest {
         id: r.id,
         reason: r.reason.clone(),
+        abnormal: crate::domain::health::ABNORMAL_REBOOTS.contains(&r.reason.as_str()),
         boot_id: r.boot_id.clone(),
         time: r.occurred_at,
         software_version: r.software_version.clone(),

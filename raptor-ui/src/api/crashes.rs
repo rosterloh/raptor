@@ -1,4 +1,4 @@
-//! Crash reports, crash groups and distribution-set health.
+//! Crash and reboot reports, crash groups and distribution-set health.
 
 use raptor_api_types::*;
 
@@ -34,6 +34,16 @@ pub async fn target_crashes(
     limit: u64,
 ) -> ApiResult<PagedList<CrashReportRest>> {
     let path = format!("/rest/v1/targets/{}/crashes", urlencode(cid));
+    get_json(&list_path(&path, offset, limit, None)).await
+}
+
+/// In the server's own order: as they arrived, the newest first.
+pub async fn target_reboots(
+    cid: &str,
+    offset: u64,
+    limit: u64,
+) -> ApiResult<PagedList<RebootReportRest>> {
+    let path = format!("/rest/v1/targets/{}/reboots", urlencode(cid));
     get_json(&list_path(&path, offset, limit, None)).await
 }
 

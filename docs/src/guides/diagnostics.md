@@ -211,6 +211,15 @@ is not counted twice.
 The [reason names](../reference/ddi-api.md#reboot-reasons) are fixed; a name
 raptor doesn't know is answered `400`.
 
+The **Diagnostics** tab of the target in the
+[console](web-console.md#diagnostics) lists its reboots and marks the abnormal
+ones: those for a [fault](#estimated), such as a watchdog or a kernel panic. Or
+over the API, newest first:
+
+```bash
+curl -u admin:pw localhost:8088/rest/v1/targets/device-42/reboots
+```
+
 ## Send heartbeats
 
 A heartbeat says how long the device was up since the last one, so its
@@ -279,8 +288,8 @@ gdb /path/to/unstripped/app crash.core
 `attachment` is the core, or the stacktrace if the report has no core. If it has
 both, the stacktrace is at `…/crashes/17/stacktrace`.
 
-Or use the **Crashes** tab of the target in the
-[console](web-console.md#crashes): it shows the crashed thread's frames and the
+Or use the **Diagnostics** tab of the target in the
+[console](web-console.md#diagnostics): it shows the crashed thread's frames and the
 log, and has the downloads. To open a core, use the binary from the release the
 crash came from. `distributionSetId` is the set the crash counts against. A
 device that crashes after booting a new image but before [reporting

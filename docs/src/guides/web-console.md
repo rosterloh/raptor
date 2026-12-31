@@ -85,9 +85,9 @@ The console surfaces the core read/observe workflow and common actions:
   an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version),
 - rollouts and rollout detail,
 - the actions feed,
-- [crash groups](diagnostics.md#crash-groups), a target's crashes, and the
+- [crash groups](diagnostics.md#crash-groups), a target's crashes and reboots, and the
   estimated [crash-free hours](diagnostics.md#crash-free-hours) of a distribution
-  set on its detail page; see [Crashes](#crashes),
+  set on its detail page; see [Diagnostics](#diagnostics),
 - users (admins only).
 
 ### Live updates
@@ -140,11 +140,15 @@ moved but not cleared: `PUT /rest/v1/targets/{id}` reads an omitted `group` as
 "leave unchanged", so there is no way to express "unset" — see the
 [Targets guide](targets.md).
 
-### Crashes
+### Diagnostics
 
-The **Crashes** tab of a target and the page of a crash group list reports with
-their signal and the device's uptime at the crash. The `+` in front of a report
-opens the rest: the device's own time, boot ID, attachment sizes and build IDs.
+The **Diagnostics** tab of a target lists its crashes and its reboots, and the
+page of a crash group its crashes. All refresh with the console's polling, as
+reports publish no live event.
+
+A crash shows its signal and the device's uptime at the crash. The `+` in front
+of a report opens the rest: the device's own time, boot ID, attachment sizes and
+build IDs.
 
 For admins it also shows the first 100 frames of the crashed thread, as
 `module+offset`, and the log. They are fetched only when the report is opened. A
@@ -152,6 +156,12 @@ stacktrace over 1 MiB, or without
 [frames raptor understands](../reference/ddi-api.md#stacktrace-frames), can only
 be downloaded, as can core dumps. A `read_only` user sees neither these
 nor the downloads.
+
+Reboots are listed in the order raptor received them, the latest first, with the
+reason, the time on the device's clock and the boot ID. That clock may say 1970
+after a power loss. An `abnormal` badge marks a reboot for a
+[fault](diagnostics.md#estimated), such as a watchdog or a kernel panic. Both
+roles see all of it.
 
 ### Rollouts
 
