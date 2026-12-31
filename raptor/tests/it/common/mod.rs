@@ -7,8 +7,8 @@ use raptor::config::Config;
 use raptor::state::AppState;
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 use serde_json::json;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, mpsc};
 use tower::ServiceExt;
 
 /// Per-process counter making each test's Postgres schema name unique.
@@ -374,6 +374,16 @@ pub async fn setup_diagnostics(
         edit(&mut c.diagnostics);
     })
     .await
+}
+
+/// Stops tokio's clock until the returned sender is dropped, so a slow database
+/// can't make a poll give up on its tracking write.
+pub fn stop_clock() -> mpsc::Sender<()> {
+    let (running, dropped) = mpsc::channel();
+    // A paused clock skips ahead when nothing runs, except during a blocking task.
+    tokio::task::spawn_blocking(move || dropped.recv());
+    tokio::time::pause();
+    running
 }
 
 /// Posts a crash of `program` with a gzipped core and an optional log, as the
