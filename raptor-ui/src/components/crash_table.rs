@@ -27,6 +27,7 @@ pub fn CrashTable(of: CrashesOf) -> Element {
             CrashesOf::Group(id) => api::group_crashes(id, offset(), LIMIT).await,
         }
     }));
+    use_polling(crashes);
     let now = now_ms();
     rsx! {
         match &*crashes.read_unchecked() {
@@ -58,7 +59,8 @@ pub fn CrashTable(of: CrashesOf) -> Element {
                         }
                     }
                 }
-                if page.total > LIMIT {
+                // Retention can leave fewer pages than the one shown.
+                if page.total > LIMIT || offset() > 0 {
                     Paginator {
                         offset: offset(),
                         limit: LIMIT,
