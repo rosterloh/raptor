@@ -208,7 +208,7 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                     "Action history".to_string(),
                     "Tags".to_string(),
                     "Metadata".to_string(),
-                    "Crashes".to_string(),
+                    "Diagnostics".to_string(),
                 ],
                 selected: tab,
 
@@ -379,7 +379,10 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                 // --- end metadata panel ---
 
                 TabPanel { index: 5, selected: tab,
+                    SectionRule { label: "Crashes" }
                     CrashTable { of: CrashesOf::Target(cid()) }
+                    SectionRule { label: "Reboots" }
+                    RebootTable { cid }
                 }
             }
         }

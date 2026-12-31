@@ -24,7 +24,12 @@ async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
 }
 
 async fn post_reboot(app: &Router, cid: &str, reason: &str) -> i64 {
-    let body = json!({"reason": reason, "boot_id": "b1", "time": 5}).to_string();
+    post_reboot_at(app, cid, reason, 5).await
+}
+
+/// `time` is the device's own clock.
+async fn post_reboot_at(app: &Router, cid: &str, reason: &str, time: i64) -> i64 {
+    let body = json!({"reason": reason, "boot_id": "b1", "time": time}).to_string();
     let r = Request::post(format!("/DEFAULT/diag/v1/{cid}/reboots"))
         .body(Body::from(body))
         .unwrap();
@@ -160,12 +165,37 @@ async fn lists_reboots() {
     newest["createdAt"] = json!(0);
     assert_eq!(
         newest,
-        json!({"id": last, "reason": "kernel_panic", "bootId": "b1", "time": 5, "createdAt": 0})
+        json!({"id": last, "reason": "kernel_panic", "abnormal": true, "bootId": "b1", "time": 5,
+            "createdAt": 0})
     );
+    assert_eq!(v["content"][1]["reason"], "power_on");
+    assert_eq!(v["content"][1]["abnormal"], false);
     let (_, v) = get(&app, &format!("{uri}?q=reason=in=(power_on,brown_out)")).await;
     assert_eq!(v["total"], 1);
     let (s, _) = get(&app, "/rest/v1/targets/ghost/reboots").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// After a power loss a device may say it is 1970.
+#[tokio::test]
+async fn reboots_page_by_arrival_not_by_the_devices_clock() {
+    let (app, _) = setup_diagnostics(|_| {}).await;
+    create_target(&app, "dev-1").await;
+    let mut newest_first = Vec::new();
+    for time in [1_700_000_000_000, 0, 1_600_000_000_000] {
+        newest_first.insert(0, post_reboot_at(&app, "dev-1", "power_on", time).await);
+    }
+    let uri = "/rest/v1/targets/dev-1/reboots?limit=2";
+    let (_, first) = get(&app, uri).await;
+    let (_, second) = get(&app, &format!("{uri}&offset=2")).await;
+    assert_eq!((&first["total"], &second["total"]), (&json!(3), &json!(3)));
+    let rows: Vec<&Value> = [&first, &second]
+        .into_iter()
+        .flat_map(|v| v["content"].as_array().unwrap())
+        .collect();
+    let ids: Vec<i64> = rows.iter().map(|r| r["id"].as_i64().unwrap()).collect();
+    assert_eq!(ids, newest_first);
+    assert!(rows.is_sorted_by_key(|r| -r["createdAt"].as_i64().unwrap()));
 }
 
 #[tokio::test]

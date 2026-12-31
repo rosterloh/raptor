@@ -6,7 +6,8 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
+use futures::{StreamExt, stream};
 use raptor::config::Config;
 use raptor::entity::{crash_report, heartbeat, reboot_report};
 use raptor::state::AppState;
@@ -21,8 +22,8 @@ use serde_json::json;
 use std::fs;
 use std::io::Read;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tokio::net::TcpSocket;
@@ -142,23 +143,22 @@ async fn drive(up: &mut Uploader, now: Instant) -> Instant {
     }
 }
 
-/// Drives until the last error has `text`. raptor refuses a large core while it is
-/// still being sent, and then the answer can get lost in the broken connection;
-/// a retry finds out. The server needs its own thread for this: on a shared one
-/// every retry runs into the same timing.
-async fn drive_to_error(rig: &Rig, up: &mut Uploader, mut now: Instant, text: &str) -> Instant {
-    for _ in 0..30 {
-        let next = drive(up, now).await;
-        if rig.last_error().contains(text) {
-            break;
-        }
-        now = next;
-    }
-    assert!(rig.last_error().contains(text), "{}", rig.last_error());
-    now
+/// Reads what the handler left of a request before its answer goes out. raptor
+/// answers a refused upload while it is still being sent, and then the client can
+/// hit the closed connection before it sees the answer.
+async fn answer_after_upload(request: Request, next: Next) -> Response {
+    let (head, body) = request.into_parts();
+    let body = Arc::new(Mutex::new(body.into_data_stream()));
+    let rest = body.clone();
+    let mut rest = stream::poll_fn(move |cx| rest.lock().unwrap().poll_next_unpin(cx));
+    let body = stream::poll_fn(move |cx| body.lock().unwrap().poll_next_unpin(cx));
+    let request = Request::from_parts(head, Body::from_stream(body));
+    let response = next.run(request).await;
+    while let Some(Ok(_)) = rest.next().await {}
+    response
 }
 
-/// Does not compress, so the server answers long before it has all of it.
+/// Does not compress, so raptor refuses it long before it has read all of it.
 fn noise(len: u64) -> impl Read {
     fs::File::open("/dev/urandom").unwrap().take(len)
 }
@@ -237,11 +237,12 @@ async fn a_report_whose_answer_was_lost_is_stored_once() {
     assert!(rig.last_error().contains("not sent"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_hourly_limit_holds_back_crashes_only() {
     let mut rig = Rig::new(|c| c.diagnostics.max_crashes_per_hour = 1).await;
     create_target(&rig.app, "dev-1").await;
-    rig.start();
+    let app = rig.app.clone();
+    rig.start_with(app.layer(middleware::from_fn(answer_after_upload)));
     rig.crash(&b"first"[..]);
     let mut up = rig.uploader("");
     let now = Instant::now();
@@ -250,7 +251,9 @@ async fn the_hourly_limit_holds_back_crashes_only() {
 
     // Large, so that raptor refuses it without reading it all.
     rig.crash(noise(2 << 20));
-    let now = drive_to_error(&rig, &mut up, now, "429").await;
+    drive(&mut up, now).await;
+    let error = rig.last_error();
+    assert!(error.contains("the server answered 429"), "{error}");
     rig.crash(&b"third"[..]);
     rig.reboot("b1");
     let next = drive(&mut up, now).await;
@@ -275,14 +278,18 @@ async fn the_hourly_limit_holds_back_crashes_only() {
     assert_eq!((rig.spooled(), rig.stored().await.0), (1, 2));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn reports_raptor_will_never_take_are_dropped() {
     let mut rig = Rig::new(|c| c.diagnostics.max_attachment_size = 64 * 1024).await;
     create_target(&rig.app, "dev-1").await;
-    rig.start();
+    let app = rig.app.clone();
+    rig.start_with(app.layer(middleware::from_fn(answer_after_upload)));
     rig.crash(noise(2 << 20));
     let mut up = rig.uploader("");
-    let now = drive_to_error(&rig, &mut up, Instant::now(), "429").await;
+    let now = Instant::now();
+    drive(&mut up, now).await;
+    let error = rig.last_error();
+    assert!(error.contains("the server answered 429"), "{error}");
     assert_eq!((rig.spooled(), rig.stored().await), (0, (0, 0)));
 
     let body = json!({"reason": "no such reason", "boot_id": "b", "time": 5});

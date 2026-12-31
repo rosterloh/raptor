@@ -125,3 +125,4 @@ http-body-util = "0.1"
 hawkbit = "0.8"
 raptord = { path = "../raptord" }
 reqwest = { version = "0.13", features = ["json", "multipart"] }
+tokio = { version = "1", features = ["test-util"] }

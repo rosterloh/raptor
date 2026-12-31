@@ -178,6 +178,11 @@ pub fn signal_name(signal: Option<i32>) -> String {
     .into()
 }
 
+/// A reboot reason as words: `hardware_watchdog` is "hardware watchdog".
+pub fn reboot_reason(reason: &str) -> String {
+    reason.replace('_', " ")
+}
+
 /// Largest stacktrace the console fetches; the server reads frames up to here too.
 pub const STACKTRACE_MAX: i64 = 1024 * 1024;
 
@@ -410,6 +415,8 @@ pub fn status_style(update_status: &str) -> (&'static str, Tone) {
         // An action parked pending operator/device confirmation — not yet
         // deploying, so it must not read as "running" (Tone::Pending).
         "wait_for_confirmation" => ("waiting for confirmation", Tone::Info),
+        // A reboot the server counts as a fault.
+        "abnormal" => ("abnormal", Tone::Error),
         _ => ("unknown", Tone::Neutral),
     }
 }
@@ -817,6 +824,7 @@ mod tests {
             ("approval denied", Tone::Error)
         );
         assert_eq!(status_style("confirmed").1, Tone::Info);
+        assert_eq!(status_style("abnormal"), ("abnormal", Tone::Error));
         // Waiting for confirmation is paused, not running — it must not share
         // the running/pending tone.
         assert_ne!(status_style("wait_for_confirmation").1, Tone::Pending);
@@ -974,6 +982,16 @@ mod tests {
         assert_eq!(signal_name(Some(11)), "SIGSEGV");
         assert_eq!(signal_name(Some(64)), "signal 64");
         assert_eq!(signal_name(None), "—");
+    }
+
+    #[test]
+    fn reboot_reasons_read_as_words() {
+        assert_eq!(reboot_reason("hardware_watchdog"), "hardware watchdog");
+        assert_eq!(
+            reboot_reason("firmware_update_failed"),
+            "firmware update failed"
+        );
+        assert_eq!(reboot_reason("unknown"), "unknown");
     }
 
     #[test]

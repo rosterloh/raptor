@@ -180,8 +180,11 @@ Fields the device left out (`signal`, `uptimeMs`, `softwareVersion`, the log)
 are omitted, and so is `distributionSetId` when nothing was installed or the set
 has since been deleted. It is the installed set, or the one being installed if
 [`softwareVersion` says so](ddi-api.md#which-set-a-report-counts-against). `crashGroupId` is missing until the report is grouped,
-normally at once. A reboot has `id`, `reason`, `bootId`, `time`,
-`createdAt` and, if the device sent it, `softwareVersion`.
+normally at once. A reboot has `id`, `reason`, `abnormal`, `bootId`, `time`,
+`createdAt` and, if the device sent it, `softwareVersion`. `abnormal` is `true`
+if the reason is one of the
+[faults that count against a set](../guides/diagnostics.md#estimated). `q` and
+`sort` don't take it; filter on `reason`.
 
 ```jsonc
 // one entry of GET /rest/v1/targets/device-42/heartbeats

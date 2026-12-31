@@ -66,6 +66,9 @@ pub struct CrashReportRest {
 pub struct RebootReportRest {
     pub id: i64,
     pub reason: String,
+    /// The reason is a fault: a watchdog, a kernel panic and the like.
+    #[serde(default)]
+    pub abnormal: bool,
     pub boot_id: String,
     /// Reboot time on the device's clock, epoch millis.
     pub time: i64,

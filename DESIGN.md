@@ -81,7 +81,7 @@ never used for text or backgrounds.
 |---|---|
 | Ok | in sync, finished |
 | Pending | pending, running, paused, downloading, cancelling, stopping, cancel rejected |
-| Error | error, stopped, approval denied |
+| Error | error, stopped, approval denied, abnormal (a reboot) |
 | Info | registered, scheduled, waiting for approval |
 | Neutral | ready, canceled, cancel closed, not started, unknown |
 
