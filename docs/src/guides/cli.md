@@ -14,7 +14,7 @@ Each [GitHub Release](https://github.com/rosterloh/raptor/releases) attaches
 
 ```toml
 [tools]
-"github:rosterloh/raptor" = { version = "1.3.2", bin = "raptorctl" }
+"github:rosterloh/raptor" = { version = "1.3.3", bin = "raptorctl" }
 ```
 
 The server's `.deb` also ships `/usr/bin/raptorctl`, and there is a
