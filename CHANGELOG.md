@@ -16,6 +16,124 @@ decisions.
 Changes not yet released are one file each in [`changelog.d/`](changelog.d/),
 folded in here at release with `mise run changelog <version>`.
 
+## [1.3.3] - 2026-12-31
+
+### Added
+
+- Pure dynamic rollouts: `amountGroups: 0` with `dynamic` and a
+  `dynamicGroupTemplate` can be created before any target matches, starting at
+  `totalTargets: 0`; `targetCount` is required on this path (#147)
+- Opt-in `[diagnostics]`: devices post crash and reboot reports to
+  `/{tenant}/diag/v1/{controllerId}/...`, listed per target over the Management
+  API, with ingest limits and retention (#191)
+- Crash groups (`/rest/v1/crashgroups`) and estimated crash-free hours per
+  distribution set (`/rest/v1/distributionsets/{id}/health`), both shown in the
+  console; needs `[diagnostics]` (#192)
+- Signing keys on software-module types
+  (`/rest/v1/softwaremoduletypes/{id}/keys`, `raptorctl module type key
+  add|list|rm`): with keys registered, an upload must be an MCUboot image
+  signed by one (ECDSA P-256/P-384, Ed25519, RSA-2048/3072), else `400`;
+  `raptorctl publish` checks before creating the module (#197)
+- Opt-in `[artifacts] inspect_mcuboot`: a signed MCUboot artifact records its
+  signing-key hash and image version as module metadata (`mcuboot.keyhash`,
+  `mcuboot.version`), shown by the new `raptorctl module get`, `ds get` and the
+  console (#198)
+- hawkBit 1.2.0 `/rest/v1/autoassignments`: CRUD, approve/deny, start/pause/
+  resume and `distributionsets/{id}/autoAssignments`; opt-in
+  `auto_assignment_approval_enabled`. `targetfilters/{id}/autoAssignDS` and the
+  added `distributionsets/{id}/autoAssignTargetFilters` are backed by it (#211)
+- `externalRef` on `POST /rest/v1/targets/{cid}/assignedDS`, stored on the
+  action and filterable with `q=externalRef==` (#212)
+- FIQL sub-entity fields as in hawkBit 1.2: `tag.id`/`tag.name`,
+  `assignedDS.`/`installedDS.` and action/rollout `distributionSet.`
+  `id`/`name`/`version`/`type`, DS `type`, and target filter
+  `autoAssignDistributionSet.`; `tag` still means the name and `type` the key
+  (#213)
+- DDI feedback `status.code` is stored: `code` on each action status entry and
+  `lastStatusCode` on the action, filterable with `q=lastStatusCode==`; shown in
+  the console, `raptorctl action status` and the TUI (#216)
+- Action status code catalogue at `/rest/v1/action-status-codes` (hawkBit
+  1.2.1): name, description and severity per code, and `/undocumented` for
+  reported codes without an entry; opt-in `[action_status_codes]` puts codes on
+  server-written statuses, reported as `action.status.code.*` (#217)
+- Opt-in `[ddi] version_attribute`: a device-reported running version is
+  checked against its installed set; a mismatch shows as `versionMismatch`, in
+  the console and `raptorctl`, and holds rollout groups (#219)
+- Management API also served under `/{tenant}/rest/v1/...`, as in hawkBit
+  1.2.1; `_links` keep the tenant prefix (#243)
+- Reboot reports take an optional `software_version`, listed as
+  `softwareVersion` on `/rest/v1/targets/{id}/reboots` (#266)
+- Crash and reboot reports take an optional `report_id`; a retry with the same
+  id returns the first report and is not counted again (#266)
+- The `429` for the hourly crash limit carries `Retry-After`; the one for a part
+  that is too large does not (#266)
+- A crash report can carry a `stacktrace` next to its `coredump`: it is grouped
+  by the stacktrace's frames, and both can be downloaded, the stacktrace from
+  `/rest/v1/targets/{id}/crashes/{crashId}/stacktrace` (#267)
+- `raptord`, a device agent for Linux with systemd: keeps diagnostics reports on
+  disk while offline and uploads them (#268)
+- Devices can send heartbeats with their uptime and metrics to
+  `/{tenant}/diag/v1/{controllerId}/heartbeats`, listed on
+  `/rest/v1/targets/{id}/heartbeats`; the limits are
+  `[diagnostics] max_heartbeats_per_hour` and `heartbeat_retention_days` (#269)
+- Crash-free hours come from heartbeats for targets that send them;
+  `/rest/v1/distributionsets/{id}/health` splits the total into
+  `measuredHours` and `estimatedHours` (#269)
+- `raptord` forwards crashes from `systemd-coredump`, also those that happened
+  while it was not running, with the core and the frames of every thread. At most
+  5 an hour; `[coredump] attach_core = false` keeps cores on the device (#270)
+- `raptord` sends an hourly heartbeat with uptime, crashes, and CPU, memory, disk,
+  temperature and failed-unit metrics, so crash-free hours are measured. On by
+  default; `[heartbeat] interval_secs = 0` turns it off (#272)
+- `meta-raptor/`: an example Yocto (blacksail) recipe for `raptorctl`, for images
+  and the build host, with a `bitbake-setup` configuration and a guide (#275)
+- `raptorctl tui`: approve, deny, start, pause, resume and stop the selected
+  rollout, each offered only in the states that allow it (#280)
+- `raptorctl tui`: `Tab` in the assign picker switches the action type between
+  `forced` (still the default), `soft` and `downloadonly` (#285)
+- Management API: a reboot report has `abnormal`, `true` for a watchdog, a kernel
+  panic and other faults (#292)
+- Console: a target's **Crashes** tab is now **Diagnostics** and also lists its
+  reboots, with abnormal ones marked; both lists refresh by themselves (#292)
+- Console: crash reports show their signal and uptime and open to the rest of
+  the report; admins also see the crashed thread's frames and the log (#293)
+- `docker/`: a Dockerfile and Compose files for raptor on its own, with
+  optional Postgres and RustFS overlays
+
+### Changed
+
+- The auto-assign sweep skips targets already on the filter's distribution set
+  or with an active action inside its target query, not with one query per
+  target (#201)
+- Filter auto-assignments migrate to `running` auto-assignments on upgrade. A
+  filter query change re-creates its auto-assignment; invalidating or deleting a
+  set deletes its auto-assignments (#211)
+- A backslash in a quoted FIQL value now escapes the next character, as in
+  hawkBit 1.2.2; a saved target filter whose quoted value holds a literal `\`
+  must double it (`\\`) (#257)
+- The upgrade adds nine schema migrations and 1.3.2 can't start on an upgraded
+  database: back it up before installing, as rolling back means restoring it
+
+### Fixed
+
+- DDI `configData` rejects attribute keys or values over 128 characters with
+  `400`, matching hawkBit (#210)
+- Reloading the console at `/ui/` returned `404`; it now serves the console
+  (#241)
+- FIQL `\*` is a literal `*`, and a value with no other `*` is an exact match,
+  not `LIKE` (#257)
+- Cleaning up a rejected or dropped crash upload no longer deletes a blob that
+  another upload is about to record (#266)
+- A crash or fault reboot whose `software_version` is that of the set being
+  installed counts against that set, not the installed one (#266)
+- `raptorctl tui`: a rejected filter keeps the current list and title and reopens
+  the prompt with the error; plain text now matches name or controller ID (#276)
+- `raptorctl tui`: pasted text goes into the open prompt, without its newlines,
+  and no longer runs as key commands; `Ctrl`/`Alt` chords type nothing; SIGINT
+  and SIGQUIT now restore the terminal too (#277)
+- A device still sending a diagnostics report that raptor refuses now gets the
+  answer instead of a broken connection, so `raptord` stops resending it (#318)
+
 ## [1.3.2] - 2026-11-16
 
 ### Added
@@ -359,6 +477,7 @@ Releases before 1.0.0 predate this file. See the
 [git history](https://github.com/rosterloh/raptor/commits/main) and the
 [0.9.0 tag](https://github.com/rosterloh/raptor/releases/tag/v0.9.0).
 
+[1.3.3]: https://github.com/rosterloh/raptor/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/rosterloh/raptor/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/rosterloh/raptor/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/rosterloh/raptor/compare/v1.2.0...v1.3.0
