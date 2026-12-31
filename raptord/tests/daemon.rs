@@ -158,27 +158,39 @@ fn sigterm_spools_the_last_heartbeat_at_once() {
         (raw.split(' ').next().unwrap().parse::<f64>().unwrap() * 1000.0) as u64
     };
     let path = std::env::var("PATH").unwrap();
+    // Relative, as a socket path has to be short.
+    let notify = UnixDatagram::bind(dir.join("n")).unwrap();
+    notify
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
     // The interval starts at boot, and after a restart where the last one ended.
     let mut start = 0;
     for n in 1..=2 {
         let mut daemon = Daemon(
             raptord(&dir, "run")
+                .current_dir(&dir)
+                .env("NOTIFY_SOCKET", "n")
                 .env("PATH", format!("{}:{path}", dir.display()))
                 .spawn()
                 .unwrap(),
         );
         // It takes SIGTERM by then.
-        std::thread::sleep(Duration::from_millis(500));
+        let mut state = [0; 64];
+        let len = notify.recv(&mut state).unwrap();
+        assert_eq!(&state[..len], b"READY=1");
         let asked = Instant::now();
         let pid = daemon.0.id().to_string();
         assert!(Command::new("kill").arg(pid).status().unwrap().success());
         assert!(daemon.0.wait().unwrap().success());
         assert!(asked.elapsed() < Duration::from_secs(2));
+        let len = notify.recv(&mut state).unwrap();
+        assert_eq!(&state[..len], b"STOPPING=1");
         let beats = beats();
         assert_eq!(beats.len(), n);
         let last = beats.last().unwrap();
         let up = last["uptime_ms"].as_u64().unwrap();
-        assert!(uptime_ms() - up < 5000);
+        // `/proc/uptime` is cut to 10 ms, so it can be the lower one.
+        assert!(uptime_ms().abs_diff(up) < 5000);
         assert_eq!(last["duration_ms"], (up - start).min(86_400_000));
         assert!(last["metrics"].get("failed_units").is_none());
         start = up;
