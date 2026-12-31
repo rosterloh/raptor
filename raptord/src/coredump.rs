@@ -11,8 +11,9 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, ErrorKind, Read, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -51,6 +52,8 @@ struct State {
     cursor: Option<String>,
     /// When the crashes of the last hour were forwarded, in Unix seconds.
     forwarded: Vec<u64>,
+    /// In the boot `boot_id`, up to the cursor, also those not forwarded.
+    crashes: u64,
 }
 
 impl State {
@@ -120,33 +123,45 @@ pub struct Collector {
     journalctl: OsString,
     /// Crashes over the limit since the last one within it.
     dropped: u64,
+    /// For the heartbeats: the crashes in this boot, also the one in the works.
+    crashes: Arc<AtomicU64>,
 }
 
 impl Collector {
     pub fn new(cfg: &Config, spool: Spool) -> io::Result<Self> {
         let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
         let path = spool.dir().join(FILE);
-        let state = match fs::read_to_string(&path) {
+        let state: State = match fs::read_to_string(&path) {
             Ok(raw) => toml::from_str(&raw).unwrap_or_else(|e| {
                 eprintln!("<4>{FILE} is damaged, starting from this boot: {e}");
                 State::default()
             }),
             Err(_) => State::default(),
         };
+        let boot_id = boot_id.trim().replace('-', "");
+        let crashes = match state.boot_id == boot_id {
+            true => state.crashes,
+            false => 0,
+        };
         Ok(Self {
             cfg: cfg.coredump.clone(),
             version_file: cfg.software_version_file.clone(),
             spool,
-            boot_id: boot_id.trim().replace('-', ""),
+            boot_id,
             state,
             file: StateFile(Arc::new((path, Mutex::default()))),
             journalctl: "journalctl".into(),
             dropped: 0,
+            crashes: Arc::new(crashes.into()),
         })
     }
 
     pub fn state_file(&self) -> StateFile {
         self.file.clone()
+    }
+
+    pub fn crashes(&self) -> Arc<AtomicU64> {
+        self.crashes.clone()
     }
 
     /// Blocks, so it needs its own thread.
@@ -188,7 +203,8 @@ impl Collector {
             }
             self.state.boot_id = self.boot_id.clone();
             self.state.cursor = None;
-            self.state.software_version = self.software_version();
+            self.state.crashes = 0;
+            self.state.software_version = software_version(self.version_file.as_deref());
             self.save();
         }
         let select = [format!("_BOOT_ID={}", self.boot_id)];
@@ -216,7 +232,9 @@ impl Collector {
                 eprintln!("<4>skipped a journal entry that is too large or damaged: {cursor}");
             }
             if self.state.cursor.as_ref() != Some(&cursor) {
-                self.state.cursor = Some(cursor);
+                let in_this_boot = boot_id == self.boot_id;
+                self.count(in_this_boot);
+                self.passed(cursor, in_this_boot);
                 self.save();
             }
         }
@@ -294,8 +312,9 @@ impl Collector {
             // Its turn comes after the earlier boots.
             return;
         }
+        self.count(in_this_boot);
         if !self.state.admit(now, self.cfg.max_per_hour) {
-            self.state.cursor = Some(e.cursor);
+            self.passed(e.cursor, in_this_boot);
             // Not worth a write each.
             if let Some(raw) = self.raw_state() {
                 self.file.write_later(raw);
@@ -311,7 +330,7 @@ impl Collector {
             eprintln!("<4>{n} crashes were over coredump.max_per_hour and not forwarded");
         }
         if in_this_boot {
-            self.state.software_version = self.software_version();
+            self.state.software_version = software_version(self.version_file.as_deref());
         }
         // Counted before the work, so that an entry that gets us killed is not
         // tried without end.
@@ -319,8 +338,22 @@ impl Collector {
         if let Err(err) = self.forward(&e, dump) {
             eprintln!("<4>crash of pid {} not forwarded: {err}", e.coredump_pid);
         }
-        self.state.cursor = Some(e.cursor);
+        self.passed(e.cursor, in_this_boot);
         self.save();
+    }
+
+    /// Before the work on a crash, which can take minutes.
+    fn count(&self, in_this_boot: bool) {
+        if in_this_boot {
+            self.crashes
+                .store(self.state.crashes + 1, Ordering::Relaxed);
+        }
+    }
+
+    /// Together with the cursor, so that an entry read again counts once.
+    fn passed(&mut self, cursor: String, in_this_boot: bool) {
+        self.state.cursor = Some(cursor);
+        self.state.crashes += u64::from(in_this_boot);
     }
 
     fn forward<R: Read>(&self, e: &Entry, dump: fn(&Entry) -> io::Result<R>) -> io::Result<()> {
@@ -348,22 +381,6 @@ impl Collector {
         draft.commit(manifest)
     }
 
-    /// Read anew for each crash, like the identity files.
-    fn software_version(&self) -> Option<String> {
-        let version = match &self.version_file {
-            Some(path) => fs::read_to_string(path)
-                .inspect_err(|e| eprintln!("<4>reading {}: {e}", path.display()))
-                .ok()?,
-            None => version_id(&fs::read_to_string("/etc/os-release").ok()?)?,
-        };
-        let version = version.trim();
-        // raptor would refuse the whole report.
-        let ok = !version.is_empty()
-            && version.chars().count() <= VERSION_MAX
-            && !version.chars().any(char::is_control);
-        ok.then(|| version.to_owned())
-    }
-
     fn save(&self) {
         if let Some(raw) = self.raw_state() {
             self.file.write(raw);
@@ -387,6 +404,22 @@ fn limit_memory(child: &Child) {
     if let Err(e) = prlimit(Some(Pid::from_child(child)), Resource::Data, limit) {
         eprintln!("<4>limiting the memory of a child: {e}");
     }
+}
+
+/// What the device runs. Read anew each time, like the identity files.
+pub(crate) fn software_version(file: Option<&Path>) -> Option<String> {
+    let version = match file {
+        Some(path) => fs::read_to_string(path)
+            .inspect_err(|e| eprintln!("<4>reading {}: {e}", path.display()))
+            .ok()?,
+        None => version_id(&fs::read_to_string("/etc/os-release").ok()?)?,
+    };
+    let version = version.trim();
+    // raptor would refuse the whole report.
+    let ok = !version.is_empty()
+        && version.chars().count() <= VERSION_MAX
+        && !version.chars().any(char::is_control);
+    ok.then(|| version.to_owned())
 }
 
 fn unix_now() -> u64 {

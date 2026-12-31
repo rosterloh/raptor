@@ -98,7 +98,7 @@ impl Uploader {
     /// again, unless a report is added before.
     pub async fn step(&mut self, now: Instant) -> Instant {
         // Someone else may have filled the disk. Can't always be helped.
-        let _ = self.spool.make_room(0, false);
+        let _ = self.spool.make_room(0);
         let entries = match self.spool.list() {
             Ok(entries) => entries,
             Err(e) => {

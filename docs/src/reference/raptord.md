@@ -1,8 +1,9 @@
 # raptord
 
 `raptord` runs on the device, on Linux with systemd. It sends
-[the crashes `systemd-coredump` collects](#crashes) to raptor, and keeps them on
-disk until raptor has them, so a crash while the device is offline is not lost.
+[the crashes `systemd-coredump` collects](#crashes) and an hourly
+[heartbeat](#heartbeats) to raptor, and keeps them on disk until raptor has them, so a
+crash while the device is offline is not lost.
 
 > **A core dump contains the memory of the crashed program**, secrets included, and
 > `raptord` sends it by default. To keep cores on the device and send only
@@ -13,13 +14,13 @@ disk until raptor has them, so a crash while the device is offline is not lost.
 > attach_core = false
 > ```
 
-Reboot reasons, heartbeats and packages are tracked in
+Reboot reasons and packages are tracked in
 [#265](https://github.com/rosterloh/raptor/issues/265). Until then use the
 [script for reboots](../guides/diagnostics.md#report-reboots).
 
 | Command | Does |
 |---|---|
-| `raptord run` | collects crashes and uploads reports until stopped; this is what the service runs |
+| `raptord run` | collects crashes and heartbeats, and uploads them until stopped; this is what the service runs |
 | `raptord status` | prints the waiting reports, the last upload and the last error, also while the service is stopped |
 
 Both take `--config <path>`, by default `/etc/raptord/config.toml`.
@@ -52,6 +53,8 @@ target_token_file = "/etc/raptord/token"
 | `[coredump] enabled` | `true` | forward crashes from `systemd-coredump` |
 | `[coredump] attach_core` | `true` | send the core as well. `false` keeps **the program's memory** on the device |
 | `[coredump] max_per_hour` | `5` | further crashes are dropped. Keep it below the server's `max_crashes_per_hour`; `0` turns the limit off |
+| `[heartbeat] interval_secs` | `3600` | time between [heartbeats](#heartbeats), at most `86400`; `0` turns them off. Each one is a write to flash, and raptor takes 200 an hour by default |
+| `[heartbeat.disks]` | none | mount points to report the used space of, as `name = "/path"` |
 | `[spool] dir` | `/var/lib/raptord` | where reports wait. The unit's sandbox only allows writing below the default |
 | `[spool] max_bytes` | `104857600` (100 MiB) | space for all waiting reports |
 | `[spool] max_core_bytes` | `33554432` (32 MiB) | largest core, compressed; a larger one is left out of its report. Set it to the server's [`max_attachment_size`](configuration.md): raptor refuses the whole report over a larger core |
@@ -114,11 +117,63 @@ has `minidebuginfo`:
 PACKAGECONFIG:append:pn-systemd = " coredump elfutils"
 ```
 
+## Heartbeats
+
+Every hour, and when it is stopped, `raptord` writes a
+[heartbeat](ddi-api.md#heartbeat-body): how long the device was up since the last one,
+the time since boot, the software version, the number of crashes, and these metrics.
+raptor [measures crash-free hours](../guides/diagnostics.md#crash-free-hours) with it.
+
+| Metric | Value | Source |
+|---|---|---|
+| `cpu_used_pct` | average of all CPUs over the interval | `/proc/stat` |
+| `memory_used_pct` | highest in the interval; memory the kernel can free counts as unused | `/proc/meminfo` |
+| `disk_used_pct_<name>` | used space, as `df` counts it | the mount points in `[heartbeat.disks]` |
+| `temperature_max_c` | highest of all zones in the interval | `/sys/class/thermal` |
+| `failed_units` | failed units at the end of the interval | `systemctl show` |
+
+```toml
+[heartbeat.disks]
+data = "/data" # disk_used_pct_data
+```
+
+Memory and temperature are looked at once a minute, without writing to flash. A metric
+whose source is missing or gives no value is left out, and logged once: a disk that is
+not mounted, a board without thermal zones, a `systemctl` that takes over 5 seconds.
+The last heartbeat before a stop never has `failed_units`, so that nothing holds up a
+shutdown. Only list local disks: a dead network mount can block `raptord`. The unit
+hides `/home`, so that needs `ProtectHome=read-only` in a drop-in.
+
+**What counts as uptime**
+
+- Setting the clock changes nothing, so a device without an RTC reports the right
+  hours. raptor still [places them](../guides/diagnostics.md#measured) by the device's
+  clock: those from before it was set for the first time, as in 1970, count for
+  nothing.
+- **Suspended time is uptime.** A device that sleeps a lot collects crash-free hours
+  while asleep. Of more than 24 hours at a time, such as a sleep over a weekend, 24
+  count: raptor takes no longer interval.
+- **After a hard power-off, a kernel panic or a watchdog reset the time since the last
+  heartbeat is lost**, an hour at most. Keeping it would take a write to flash every
+  minute.
+- After a restart of `raptord` in the same boot, the next heartbeat goes on where the
+  last one ended, also if `raptord` was killed. Nothing is lost or counted twice.
+
+`crashes` are the crashes `systemd-coredump` logged since the last heartbeat, sent as a
+report or not: those over `[coredump] max_per_hour` too. With `[coredump] enabled =
+false` it is always `0`. A crash in the seconds before a heartbeat may be in the next
+one, and both intervals are then not crash-free.
+
+A server without heartbeats, or with `[diagnostics]` off, answers `404`. `raptord`
+then keeps them, tries one about every hour and goes on with everything else. At most
+720 wait, 30 days of hourly ones; then the oldest is deleted for each new one.
+
 ## When the spool is full
 
-Reports with a core go first, oldest first, then the others, oldest first. A new
-core never pushes out a report without one; it is left out instead. Each deleted
-report is logged.
+Heartbeats go first, then reports with a core, then the others, each oldest first. A
+new heartbeat only pushes out other heartbeats, and a new core never a report without
+one; it is left out instead. A heartbeat that finds no room is not lost: the next one
+covers its time. Each deleted report is logged.
 
 Room within `max_bytes` is made when a report is complete, so a core that is left
 out has cost no other report its place. Until then a new core takes space on top

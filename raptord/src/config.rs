@@ -3,6 +3,7 @@
 use reqwest::Url;
 use reqwest::header::HeaderValue;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -23,6 +24,8 @@ pub struct Config {
     pub software_version_file: Option<PathBuf>,
     #[serde(default)]
     pub coredump: CoredumpConfig,
+    #[serde(default)]
+    pub heartbeat: HeartbeatConfig,
     #[serde(default)]
     pub spool: SpoolConfig,
     #[serde(default)]
@@ -58,6 +61,49 @@ impl Default for CoredumpConfig {
             attach_core: true,
             // Below raptor's default `max_crashes_per_hour` of 10.
             max_per_hour: 5,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HeartbeatConfig {
+    /// `0` turns heartbeats off.
+    pub interval_secs: u64,
+    /// Mount points for `disk_used_pct_<name>`.
+    pub disks: BTreeMap<String, PathBuf>,
+}
+
+impl Default for HeartbeatConfig {
+    fn default() -> Self {
+        Self {
+            interval_secs: 3600,
+            disks: BTreeMap::new(),
+        }
+    }
+}
+
+impl HeartbeatConfig {
+    /// raptor would refuse every heartbeat over one of these.
+    fn check(&self) -> Result<(), String> {
+        if self.interval_secs > 86_400 {
+            return Err("heartbeat.interval_secs must be at most 86400".into());
+        }
+        // It takes 32 metrics, and there are 4 others.
+        if self.disks.len() > 28 {
+            return Err("heartbeat.disks must be at most 28".into());
+        }
+        // It takes names of 64 characters.
+        let ok = |n: &String| {
+            (1..=50).contains(&n.len())
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        };
+        match self.disks.keys().find(|n| !ok(n)) {
+            Some(n) => Err(format!(
+                "heartbeat.disks: {n:?} must be 1 to 50 letters, digits, _ or -"
+            )),
+            None => Ok(()),
         }
     }
 }
@@ -146,6 +192,7 @@ impl Config {
         if c.upload.timeout_secs == 0 {
             return Err("upload.timeout_secs must be at least 1".into());
         }
+        c.heartbeat.check()?;
         Ok(c)
     }
 
@@ -228,6 +275,34 @@ mod tests {
         );
         assert!(err("controller_id = \"a\"\n[spool]\nmax_byte = 1").contains("max_byte"));
         assert!(err("controller_id = \"a\"\n[upload]\ntimeout_secs = 0").contains("timeout"));
+    }
+
+    #[test]
+    fn heartbeats_stay_within_what_raptor_takes() {
+        let parse = |extra: &str| {
+            Config::parse(&format!(
+                "{BASE}controller_id = \"a\"\n[heartbeat]\n{extra}"
+            ))
+            .map(|c| c.heartbeat)
+        };
+        let c = parse("").unwrap();
+        assert!(c.interval_secs == 3600 && c.disks.is_empty());
+        let disks = |n: usize| {
+            let disks: Vec<_> = (0..n).map(|i| format!("d{i} = \"/\"")).collect();
+            format!("disks = {{ {} }}", disks.join(", "))
+        };
+        assert_eq!(parse(&disks(28)).unwrap().disks.len(), 28);
+        assert!(parse("interval_secs = 86400").is_ok());
+        let long = format!("disks = {{ {} = \"/\" }}", "x".repeat(51));
+        for bad in [
+            "interval_secs = 86401",
+            &disks(29),
+            &long,
+            "disks = { \"a b\" = \"/\" }",
+            "disks = { \"\" = \"/\" }",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
