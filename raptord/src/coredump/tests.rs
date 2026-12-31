@@ -528,3 +528,35 @@ fn a_version_id_is_unquoted() {
     assert_eq!(id("VERSION_ID=5.1").as_deref(), Some("5.1"));
     assert_eq!(id("NAME=a\n"), None);
 }
+
+#[test]
+fn crashes_of_this_boot_are_counted_once_also_over_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = collector(&dir, "max_per_hour = 1");
+    let count = |c: &Collector| c.crashes().load(Ordering::Relaxed);
+    let entry = |n: u32| with(ABORT, "__CURSOR", json!(format!("c{n}")));
+    c.crash(&with(ABORT, "_BOOT_ID", json!("earlier")), 0, core);
+    assert_eq!(count(&c), 0);
+    c.crash(&entry(1), 3600, core);
+    c.crash(&entry(2), 3600, core);
+    assert_eq!((count(&c), reports(&c).len()), (2, 2));
+
+    // Killed before the position was written: entry 2 is read again.
+    assert_eq!(collector(&dir, "").state.crashes, 1);
+    c.state_file().flush();
+    assert_eq!(collector(&dir, "").state.crashes, 2);
+
+    // An entry too large to read was a crash too.
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = collector(&dir, "attach_core = false");
+    let boot = BOOT_262;
+    follow(
+        &mut c,
+        &[("1", boot, ""), ("2", boot, "FAIL"), ("3", boot, "")],
+    );
+    assert_eq!((count(&c), c.state.crashes), (3, 3));
+    // They are not this boot's after the next one starts.
+    let mut c = in_boot(&dir, "next");
+    follow(&mut c, &[("4", "next", "")]);
+    assert_eq!((count(&c), c.state.crashes), (1, 1));
+}

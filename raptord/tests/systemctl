@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for systemctl, by a symlink: hangs if there is a file `hang` beside it.
+[ -e "$(dirname "$0")/hang" ] && exec sleep 60
+[ "$*" = "show --property=NFailedUnits" ] && echo NFailedUnits=2

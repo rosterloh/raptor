@@ -32,12 +32,26 @@ pub const LOG: &str = "log";
 const CHECK_EVERY: u64 = 1 << 20;
 /// raptor refuses the whole report over a longer log.
 const LOG_MAX: usize = 1 << 20;
+/// 30 days of hourly ones, which is as far back as raptor counts them. A server
+/// that doesn't take any must not have them fill the spool.
+const HEARTBEATS_MAX: usize = 720;
 
 /// What a report is about: the last segment of its upload path.
 #[derive(Clone, Copy)]
 pub enum Kind {
     Crash,
     Reboot,
+    Heartbeat,
+}
+
+/// What room is made for, and so which reports may go for it.
+#[derive(Clone, Copy, PartialEq)]
+enum Room {
+    /// Heartbeats only.
+    Heartbeat,
+    /// Heartbeats and cores.
+    Core,
+    Any,
 }
 
 impl Kind {
@@ -45,6 +59,15 @@ impl Kind {
         match self {
             Kind::Crash => "crashes",
             Kind::Reboot => "reboots",
+            Kind::Heartbeat => "heartbeats",
+        }
+    }
+
+    fn room(self, core: bool) -> Room {
+        match self {
+            Kind::Heartbeat => Room::Heartbeat,
+            _ if core => Room::Core,
+            _ => Room::Any,
         }
     }
 }
@@ -79,6 +102,10 @@ impl Entry {
     /// By the device's clock, which may be wrong.
     pub fn age(&self) -> Duration {
         self.created.elapsed().unwrap_or_default()
+    }
+
+    fn is_heartbeat(&self) -> bool {
+        self.kind == Kind::Heartbeat.as_str()
     }
 }
 
@@ -136,7 +163,7 @@ impl Spool {
 
     /// Starts a report. Nothing is kept unless it is [committed](Draft::commit).
     pub fn draft(&self, kind: Kind) -> io::Result<Draft> {
-        self.make_room(0, false)?;
+        self.free_up(0, kind.room(false), false)?;
         let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?
             .trim()
             .to_owned();
@@ -220,15 +247,17 @@ impl Spool {
 
     /// Evicts until the spool is within its size and free-space limits beside a
     /// draft of `draft` bytes that is already on disk. Fails if that can't be
-    /// done. A draft with a `core` never displaces a report without one, and
-    /// nothing at all if it can't fit.
-    pub fn make_room(&self, draft: u64, core: bool) -> io::Result<()> {
-        self.free_up(draft, core, false)
+    /// done.
+    pub fn make_room(&self, draft: u64) -> io::Result<()> {
+        self.free_up(draft, Room::Any, false)
     }
 
+    /// Heartbeats go first, then cores, then the rest. A draft only displaces what
+    /// its `room` allows, and nothing at all if it can't fit.
+    ///
     /// While a core is `growing`, only the free space is kept up: it may still be
     /// refused, and then nothing should have been evicted for `max_bytes`.
-    fn free_up(&self, draft: u64, core: bool, growing: bool) -> io::Result<()> {
+    fn free_up(&self, draft: u64, room: Room, growing: bool) -> io::Result<()> {
         let cfg = &self.0.cfg;
         let (mut entries, mut damaged) = self.scan()?;
         for d in self.newly_damaged(&damaged) {
@@ -238,7 +267,12 @@ impl Spool {
                 d.why
             );
         }
-        let small: u64 = entries.iter().filter(|e| !e.core).map(|e| e.bytes).sum();
+        let kept = |e: &&Entry| match room {
+            Room::Heartbeat => !e.is_heartbeat(),
+            Room::Core => !e.is_heartbeat() && !e.core,
+            Room::Any => false,
+        };
+        let kept: u64 = entries.iter().filter(kept).map(|e| e.bytes).sum();
         let mut used: u64 = entries.iter().map(|e| e.bytes).sum::<u64>()
             + damaged.iter().map(|d| d.bytes).sum::<u64>();
         // Read once and then counted up: some filesystems free space only later,
@@ -257,9 +291,9 @@ impl Spool {
                 "no room within spool.max_bytes and spool.min_free_bytes",
             )
         };
-        if core
-            && (small.saturating_add(draft) > max
-                || free.saturating_add(used - small) < cfg.min_free_bytes)
+        if room != Room::Any
+            && (kept.saturating_add(draft) > max
+                || free.saturating_add(used - kept) < cfg.min_free_bytes)
         {
             return Err(full());
         }
@@ -272,12 +306,16 @@ impl Spool {
                 }
                 continue;
             }
-            let oldest_core = entries.iter().position(|e| e.core);
+            let heartbeat = entries.iter().position(Entry::is_heartbeat);
+            let first = heartbeat.or_else(|| match room {
+                Room::Heartbeat => None,
+                _ => entries.iter().position(|e| e.core),
+            });
             // With only small reports left, they go if that is enough.
             let enough = draft <= max && free.saturating_add(used) >= cfg.min_free_bytes;
-            let victim = match oldest_core {
+            let victim = match first {
                 Some(i) => i,
-                None if !core && enough && !entries.is_empty() => 0,
+                None if room == Room::Any && enough && !entries.is_empty() => 0,
                 None => return Err(full()),
             };
             let e = entries.remove(victim);
@@ -379,7 +417,7 @@ impl Draft {
             gz.write_all(&buf[..n])?;
             let len = self.core_len(gz.get_ref())?;
             if len - checked >= CHECK_EVERY {
-                self.spool.free_up(size(&self.dir)?, true, true)?;
+                self.spool.free_up(size(&self.dir)?, Room::Core, true)?;
                 checked = len;
             }
         }
@@ -387,7 +425,7 @@ impl Draft {
         self.core_len(&file)?;
         file.sync_all()?;
         // `commit` makes the rest of the room.
-        self.spool.free_up(size(&self.dir)?, true, true)
+        self.spool.free_up(size(&self.dir)?, Room::Core, true)
     }
 
     /// Fails over the limit for one core.
@@ -419,7 +457,7 @@ impl Draft {
     }
 
     /// Hands the finished report to the uploader. `body` is the crash manifest or
-    /// the reboot body, without the `report_id`.
+    /// the reboot or heartbeat body, without the `report_id`.
     pub fn commit(self, body: Value) -> io::Result<()> {
         self.prepare(body)?;
         self.publish()
@@ -431,13 +469,22 @@ impl Draft {
         object.insert("report_id".into(), self.id.clone().into());
         self.write(REPORT, body.to_string().as_bytes())?;
         let core = self.dir.join(COREDUMP).exists();
-        self.spool.make_room(size(&self.dir)?, core)?;
+        self.spool
+            .free_up(size(&self.dir)?, self.kind.room(core), false)?;
         File::open(&self.dir)?.sync_all()
     }
 
     fn publish(self) -> io::Result<()> {
         let reports = self.spool.reports();
-        let seq = self.spool.list()?.last().map_or(0, |e| e.seq) + 1;
+        let entries = self.spool.list()?;
+        if let Kind::Heartbeat = self.kind {
+            let waiting: Vec<_> = entries.iter().filter(|e| e.is_heartbeat()).collect();
+            let over = (waiting.len() + 1).saturating_sub(HEARTBEATS_MAX);
+            for e in &waiting[..over] {
+                self.spool.evict(e, "too many are waiting")?;
+            }
+        }
+        let seq = entries.last().map_or(0, |e| e.seq) + 1;
         let name = format!("{seq:010}-{}-{}", self.kind.as_str(), self.id);
         fs::rename(&self.dir, reports.join(name))?;
         File::open(reports)?.sync_all()?;
@@ -628,10 +675,62 @@ mod tests {
         assert_eq!(names(&s), ["r1", "c2"]);
         // Something else fills the disk: the core goes, the small one would not help.
         set(&mut s, |_| Ok(0));
-        assert!(is_full(s.make_room(0, false)));
+        assert!(is_full(s.make_room(0)));
         assert_eq!(names(&s), ["r1"]);
         assert!(is_full(reboot(&s, "r2")));
         assert_eq!(names(&s), ["r1"]);
+    }
+
+    #[test]
+    fn heartbeats_go_first_and_displace_only_each_other() {
+        let heartbeat =
+            |s: &Spool, name: &str| s.draft(Kind::Heartbeat)?.commit(json!({"boot_id": name}));
+        let (s, _dir) = spool(|c| c.max_bytes = 6 * BLOCK);
+        crash(&s, "c1").unwrap();
+        reboot(&s, "r1").unwrap();
+        for h in ["h1", "h2", "h3", "h4"] {
+            heartbeat(&s, h).unwrap();
+        }
+        assert_eq!(names(&s), ["c1", "r1", "h2", "h3", "h4"]);
+        reboot(&s, "r2").unwrap();
+        crash(&s, "c2").unwrap();
+        assert_eq!(names(&s), ["c1", "r1", "r2", "c2"]);
+        assert!(is_full(heartbeat(&s, "h5")));
+        assert_eq!(names(&s), ["c1", "r1", "r2", "c2"]);
+
+        // The same with a disk that something else has filled.
+        let (mut s, _dir) = spool(|c| c.min_free_bytes = BLOCK);
+        crash(&s, "c1").unwrap();
+        heartbeat(&s, "h1").unwrap();
+        Arc::get_mut(&mut s.0).unwrap().free = |_| Ok(0);
+        assert!(heartbeat(&s, "h2").is_err());
+        assert_eq!(names(&s), ["c1"]);
+    }
+
+    #[test]
+    fn heartbeats_that_nobody_takes_have_an_end() {
+        let (s, _dir) = spool(|_| {});
+        crash(&s, "c1").unwrap();
+        let heartbeat = |name: &str| {
+            let d = s.draft(Kind::Heartbeat).unwrap();
+            d.commit(json!({"boot_id": name})).unwrap();
+        };
+        // Not all through `commit`, which syncs each of them.
+        for seq in 2..=HEARTBEATS_MAX {
+            let dir = s.reports().join(format!("{seq:010}-heartbeats-{seq}"));
+            fs::create_dir(&dir).unwrap();
+            let body = json!({"boot_id": "old", "report_id": seq.to_string()});
+            fs::write(dir.join(REPORT), body.to_string()).unwrap();
+        }
+        heartbeat("h1");
+        assert_eq!(s.list().unwrap().len(), HEARTBEATS_MAX + 1);
+        heartbeat("h2");
+        heartbeat("h3");
+        let names = names(&s);
+        assert_eq!(names.len(), HEARTBEATS_MAX + 1);
+        assert_eq!(names[0], "c1");
+        assert_eq!(names[HEARTBEATS_MAX - 3..], ["old", "h1", "h2", "h3"]);
+        assert_eq!(s.list().unwrap()[1].id, "4");
     }
 
     #[test]

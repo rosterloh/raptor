@@ -220,8 +220,9 @@ raptor doesn't know is answered `400`.
 ## Send heartbeats
 
 A heartbeat says how long the device was up since the last one, so its
-[crash-free hours](#crash-free-hours) are measured rather than estimated. Run
-this every hour from a systemd timer (`OnBootSec=1h`, `OnUnitActiveSec=1h`):
+[crash-free hours](#crash-free-hours) are measured rather than estimated.
+[`raptord`](../reference/raptord.md#heartbeats) sends one every hour. Where it can't
+run, run this every hour from a systemd timer (`OnBootSec=1h`, `OnUnitActiveSec=1h`):
 
 ```sh
 #!/bin/sh
