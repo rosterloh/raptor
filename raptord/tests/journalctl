@@ -1,0 +1,39 @@
+#!/bin/sh
+# Stands in for journalctl, by a symlink: prints the entries in the file `journal`
+# beside it, a line each of cursor, boot id, and the JSON or what goes wrong.
+# With --follow it ends like the others, so that a test can go on.
+cd "$(dirname "$0")" || exit 1
+echo "$*" >> calls
+after='' boot='' cat='' one='' last=''
+for arg; do
+    case $arg in
+        --after-cursor=*) after=${arg#*=} ;;
+        _BOOT_ID=*) boot=${arg#*=} ;;
+        --output=cat) cat=1 ;;
+        --lines=1) one=1 ;;
+    esac
+done
+[ "$after" = t=0 ] && after=''
+# Only the journal of the earlier boots.
+[ -e broken ] && [ -z "$boot" ] && exit 1
+while read -r cursor of json; do
+    last=$cursor
+    if [ -n "$after" ]; then
+        [ "$after" = "$cursor" ] && after=''
+        continue
+    fi
+    [ -n "$boot" ] && [ "$boot" != "$of" ] && continue
+    if [ -n "$cat" ]; then
+        printf '%s\n-- cursor: %s\n' "$of" "$cursor"
+        exit
+    fi
+    case $json in
+        # Over the memory limit.
+        FAIL) exit 1 ;;
+        # Ends by itself, so that nothing here depends on a kill.
+        LONG) head -c 50000000 /dev/zero | tr '\0' x && echo ;;
+        *) printf '%s\n' "$json" ;;
+    esac
+    [ -n "$one" ] && exit
+done < journal
+[ -z "$cat" ] || echo "-- cursor: $last"

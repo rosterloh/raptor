@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
 use raptord::config::Config;
+use raptord::coredump::Collector;
+use raptord::heartbeat::Heartbeat;
 use raptord::spool::Spool;
 use raptord::status;
 use raptord::uploader::Uploader;
@@ -24,7 +26,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Upload spooled reports until stopped (the systemd service)
+    /// Collect and upload crashes and heartbeats until stopped (the systemd service)
     Run,
     /// Show the spooled reports, the last upload and the last error
     Status,
@@ -50,6 +52,19 @@ fn main() -> ExitCode {
 fn run(cfg: Config) -> Result<(), String> {
     let spool = Spool::open(cfg.spool.clone())
         .map_err(|e| format!("opening {}: {e}", cfg.spool.dir.display()))?;
+    let mut state_file = None;
+    let mut crashes = Default::default();
+    if cfg.coredump.enabled {
+        let collector = Collector::new(&cfg, spool.clone()).map_err(|e| e.to_string())?;
+        state_file = Some(collector.state_file());
+        crashes = collector.crashes();
+        // Ends with the process. What it was working on is done again next time.
+        std::thread::spawn(|| collector.run());
+    }
+    let mut heartbeat = match cfg.heartbeat.interval_secs {
+        0 => None,
+        _ => Some(Heartbeat::new(&cfg, spool.clone(), crashes).map_err(|e| e.to_string())?),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -61,15 +76,29 @@ fn run(cfg: Config) -> Result<(), String> {
         notify("READY=1");
         tokio::select! {
             () = uploader.run() => {}
+            () = beats(&mut heartbeat) => {}
             _ = term.recv() => {}
             _ = int.recv() => {}
         }
         notify("STOPPING=1");
+        if let Some(h) = &mut heartbeat {
+            h.last();
+        }
         Ok(())
     });
     // Without waiting for a DNS lookup, which can take long on a dead network.
     runtime.shutdown_background();
+    if let Some(file) = state_file {
+        file.flush();
+    }
     result
+}
+
+async fn beats(heartbeat: &mut Option<Heartbeat>) {
+    match heartbeat {
+        Some(h) => h.run().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// `sd_notify(3)`; does nothing outside systemd.

@@ -1,6 +1,6 @@
 //! The device agent's uploader (`raptord/`) against a real server.
 
-use crate::common::{create_target, req, setup_with, status};
+use crate::common::{body_json, create_ds, create_target, req, set_installed, setup_with, status};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
@@ -9,9 +9,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use futures::{StreamExt, stream};
 use raptor::config::Config;
-use raptor::entity::{crash_report, reboot_report};
+use raptor::entity::{crash_report, heartbeat, reboot_report};
 use raptor::state::AppState;
 use raptord::config::Config as AgentConfig;
+use raptord::heartbeat::{Heartbeat, Now};
 use raptord::spool::{Kind, Spool};
 use raptord::status::Status;
 use raptord::uploader::Uploader;
@@ -21,12 +22,13 @@ use serde_json::json;
 use std::fs;
 use std::io::Read;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tokio::net::TcpSocket;
 use tokio::time::Instant;
+use tower::ServiceExt;
 
 /// A server that refuses connections until [`Server::start`], and a spool.
 struct Rig {
@@ -415,4 +417,118 @@ async fn an_oversized_report_is_dropped_on_the_first_try() {
     let error = rig.last_error();
     assert!(error.contains("the server answered 429"), "{error}");
     assert_eq!((rig.spooled(), rig.stored().await), (0, (0, 0)));
+}
+
+const HOUR: u64 = 3_600_000;
+
+/// Heartbeats by a clock of the test's own. The device's crashes are in `crashes`.
+fn heartbeat(rig: &Rig, crashes: &Arc<AtomicU64>) -> Heartbeat {
+    let cfg = agent_config(rig.addr, &rig.dir, "");
+    Heartbeat::new(&cfg, rig.spool.clone(), crashes.clone()).unwrap()
+}
+
+#[tokio::test]
+async fn crash_free_hours_are_the_uptime_of_the_device() {
+    let mut rig = Rig::new(|_| {}).await;
+    create_target(&rig.app, "dev-1").await;
+    let ds = create_ds(&rig.app, "dev-1").await;
+    set_installed(&rig.st, "dev-1", ds).await;
+    // Up for 7 hours until now, offline for the first 4.
+    let boot = u64::try_from(raptor::util::now_ms()).unwrap() - 7 * HOUR;
+    let at = |uptime_ms| Now {
+        uptime_ms,
+        time_ms: boot + uptime_ms,
+    };
+    let crashes = Arc::new(AtomicU64::new(0));
+    let mut beats = heartbeat(&rig, &crashes);
+    for hour in 1..=3 {
+        // One the hourly limit kept from being reported.
+        crashes.fetch_add(u64::from(hour == 2), Ordering::Relaxed);
+        beats.step(at(hour * HOUR)).await;
+    }
+    // Killed, and started again half an hour later.
+    let mut beats = heartbeat(&rig, &crashes);
+    beats.step(at(3 * HOUR + HOUR / 2)).await;
+    assert_eq!(rig.spooled(), 3);
+    beats.step(at(4 * HOUR)).await;
+    let mut up = rig.uploader("");
+    let next = drive(&mut up, Instant::now()).await;
+    assert_eq!(rig.spooled(), 4);
+    rig.start();
+    drive(&mut up, next).await;
+    // Asleep for 2 hours of the last 3.
+    beats.step(at(7 * HOUR)).await;
+    drive(&mut up, next).await;
+    assert_eq!(rig.spooled(), 0, "{}", rig.last_error());
+
+    let uri = format!("/rest/v1/distributionsets/{ds}/health");
+    let resp = rig.app.clone().oneshot(req("GET", &uri, None)).await;
+    let v = body_json(resp.unwrap()).await;
+    for (key, want) in [
+        ("measuredHours", 7.0),
+        ("estimatedHours", 0.0),
+        ("crashFreeHours", 6.0),
+    ] {
+        let got = v[key].as_f64().unwrap();
+        assert!((got - want).abs() < 0.01, "{key}: {got}, want {want}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_heartbeats_still_gets_the_crashes() {
+    let mut rig = Rig::new(|_| {}).await;
+    create_target(&rig.app, "dev-1").await;
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    let app = rig
+        .app
+        .clone()
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let old = request.uri().path().ends_with("/heartbeats");
+            count.fetch_add(u64::from(old), Ordering::Relaxed);
+            async move {
+                match old {
+                    true => StatusCode::NOT_FOUND.into_response(),
+                    false => next.run(request).await,
+                }
+            }
+        }));
+    rig.start_with(app);
+    let mut beats = heartbeat(&rig, &Arc::default());
+    let mut up = rig.uploader("");
+    let start = Instant::now();
+    for hour in 1..=48 {
+        let uptime_ms = hour * HOUR;
+        let time_ms = uptime_ms;
+        beats.step(Now { uptime_ms, time_ms }).await;
+        rig.crash(&b"core"[..]);
+        rig.reboot("b");
+        let now = start + Duration::from_millis(uptime_ms);
+        // The crash limit is by the server's clock.
+        let past = Expr::col(crash_report::Column::CreatedAt).sub(3_600_000);
+        crash_report::Entity::update_many()
+            .col_expr(crash_report::Column::CreatedAt, past)
+            .exec(&rig.st.db)
+            .await
+            .unwrap();
+        drive(&mut up, now).await;
+        assert_eq!(rig.stored().await, (hour, hour), "{}", rig.last_error());
+    }
+    // One try for all of them each time, not one for each.
+    assert!(asked.load(Ordering::Relaxed) <= 48);
+    let waiting = rig.spool.list().unwrap();
+    assert_eq!(waiting.len(), 48);
+    assert!(waiting.iter().all(|e| e.kind == "heartbeats"));
+
+    // They are not lost if the server learns to take them.
+    let mut rig = Rig::new(|c| c.diagnostics.enabled = false).await;
+    rig.start();
+    let mut beats = heartbeat(&rig, &Arc::default());
+    let (uptime_ms, time_ms) = (HOUR, HOUR);
+    beats.step(Now { uptime_ms, time_ms }).await;
+    drive(&mut rig.uploader(""), Instant::now()).await;
+    assert!(rig.last_error().contains("404"), "{}", rig.last_error());
+    assert_eq!(rig.spooled(), 1);
+    let none = heartbeat::Entity::find().count(&rig.st.db).await.unwrap();
+    assert_eq!(none, 0);
 }
