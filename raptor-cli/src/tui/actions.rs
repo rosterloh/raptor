@@ -10,6 +10,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use raptor_api_types::DsAssignment;
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
+    // A chord is a command in the operator's fingers, not text.
+    if matches!(key.code, KeyCode::Char(_)) && is_chord(key) && text_input(&mut app.mode).is_some()
+    {
+        return;
+    }
     match &mut app.mode {
         Mode::Normal => handle_normal(app, key),
         Mode::Search { .. } => handle_search(app, key),
@@ -22,6 +27,35 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::ConfirmDeleteRollout { .. }
         | Mode::ConfirmRollout { .. } => handle_confirm(app, key),
         Mode::Help => app.mode = Mode::Normal,
+    }
+}
+
+/// Puts pasted text in the open input, or drops it if there is none. Newlines
+/// and other control characters are left out: the inputs are single-line.
+pub fn handle_paste(app: &mut App, text: &str) {
+    let Some(input) = text_input(&mut app.mode) else {
+        return;
+    };
+    input.extend(text.chars().filter(|c| !c.is_control()));
+    if let Mode::Assign { list, .. } = &mut app.mode {
+        list.select_first();
+    }
+}
+
+/// The text being typed in this mode, if it takes any.
+fn text_input(mode: &mut Mode) -> Option<&mut String> {
+    match mode {
+        Mode::Search { input, .. } | Mode::TagInput { input, .. } | Mode::Remark { input, .. } => {
+            Some(input)
+        }
+        Mode::Assign { filter, .. } => Some(filter),
+        Mode::Normal
+        | Mode::ConfirmCancel { .. }
+        | Mode::ConfirmForce { .. }
+        | Mode::ConfirmDeleteDs { .. }
+        | Mode::ConfirmDeleteRollout { .. }
+        | Mode::ConfirmRollout { .. }
+        | Mode::Help => None,
     }
 }
 
