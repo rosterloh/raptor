@@ -391,7 +391,7 @@ fn default_retention_interval_secs() -> u64 {
     3600
 }
 
-/// `[diagnostics]`: crash and reboot reports posted by devices under
+/// `[diagnostics]`: crash and reboot reports and heartbeats posted by devices under
 /// `/{tenant}/diag/v1/...`. A raptor extension with no hawkBit equivalent.
 /// `0` turns off any limit or retention rule, as in `[quota]`.
 #[derive(Debug, Clone, Deserialize)]
@@ -403,8 +403,12 @@ pub struct DiagnosticsConfig {
     pub max_crashes_per_hour: u32,
     /// Largest core or stacktrace accepted, in bytes each; `429` beyond.
     pub max_attachment_size: u64,
-    /// Days a report is kept, from when raptor received it.
+    /// Heartbeats stored per target in any hour; `429` beyond.
+    pub max_heartbeats_per_hour: u32,
+    /// Days a crash or reboot report is kept, from when raptor received it.
     pub retention_days: u32,
+    /// The same for heartbeats. The hours they counted for stay.
+    pub heartbeat_retention_days: u32,
     /// Bytes of crash data kept across all targets; oldest reports go first.
     pub max_total_bytes: u64,
     /// How often the retention sweep runs, in seconds.
@@ -417,7 +421,10 @@ impl Default for DiagnosticsConfig {
             enabled: false,
             max_crashes_per_hour: 10,
             max_attachment_size: 32 * 1024 * 1024,
+            // A week of hourly heartbeats at once, with room to spare.
+            max_heartbeats_per_hour: 200,
             retention_days: 30,
+            heartbeat_retention_days: 14,
             max_total_bytes: 1024 * 1024 * 1024,
             interval_secs: 3600,
         }
@@ -1176,6 +1183,10 @@ password_hash = "$argon2id$fake"
             assert!(d.enabled);
             assert_eq!(d.retention_days, 7);
             assert_eq!(d.max_crashes_per_hour, 10);
+            assert_eq!(
+                (d.max_heartbeats_per_hour, d.heartbeat_retention_days),
+                (200, 14)
+            );
             assert_eq!(d.max_total_bytes, 1024 * 1024 * 1024);
 
             jail.create_file(

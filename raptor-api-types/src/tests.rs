@@ -783,6 +783,15 @@ fn diagnostics_shapes() {
         "id": 1, "reason": "power_on", "bootId": "b1", "time": 5, "softwareVersion": "1.4.0",
         "createdAt": 6
     }));
+    round_trip::<HeartbeatRest>(json!({
+        "id": 1, "bootId": "b1", "time": 5, "durationMs": 3600000, "uptimeMs": 86400000,
+        "softwareVersion": "1.4.0", "distributionSetId": 7, "crashes": 1,
+        "metrics": {"memory_used_pct": 41.5}, "createdAt": 6
+    }));
+    round_trip::<HeartbeatRest>(json!({
+        "id": 1, "bootId": "b1", "time": 5, "durationMs": 0, "crashes": 0, "metrics": {},
+        "createdAt": 6
+    }));
     round_trip::<CrashGroupRest>(json!({
         "id": 2, "title": "app: SIGSEGV in app+0x40", "program": "app", "signal": 11,
         "count": 9, "affectedTargets": 3, "firstSeen": 5, "lastSeen": 6,
@@ -795,11 +804,13 @@ fn diagnostics_shapes() {
     }));
     round_trip::<DsHealthRest>(json!({
         "crashCount": 2, "abnormalReboots": 1, "affectedTargets": 2, "operationalHours": 10.5,
+        "measuredHours": 8.0, "estimatedHours": 2.5,
         "crashFreeHours": 9.25, "crashFreePercent": 88.1, "since": 5
     }));
     // No uptime yet: no percentage, rather than 100.
     round_trip::<DsHealthRest>(json!({
         "crashCount": 0, "abnormalReboots": 0, "affectedTargets": 0, "operationalHours": 0.0,
+        "measuredHours": 0.0, "estimatedHours": 0.0,
         "crashFreeHours": 0.0
     }));
 }

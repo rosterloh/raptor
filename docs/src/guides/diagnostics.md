@@ -1,11 +1,11 @@
 # Crash & Reboot Reports
 
 Devices can send raptor their crashes (a core dump, a stacktrace or both) and the
-reason for each reboot. raptor files them under the target, next to the release
+reason for each reboot, and say how long they have been up. raptor files them under the target, next to the release
 it was running, and keeps them for as long as you allow. It is a raptor
 extension: hawkBit has nothing like it, and DDI clients are unaffected.
 
-raptor groups crashes that look the same and estimates the
+raptor groups crashes that look the same and works out the
 [crash-free hours](#crash-free-hours) of each distribution set, in the console
 and over the Management API. Symbolication is not there yet
 ([#188](https://github.com/rosterloh/raptor/issues/188)): you open cores in
@@ -217,6 +217,46 @@ is not counted twice.
 The [reason names](../reference/ddi-api.md#reboot-reasons) are fixed; a name
 raptor doesn't know is answered `400`.
 
+## Send heartbeats
+
+A heartbeat says how long the device was up since the last one, so its
+[crash-free hours](#crash-free-hours) are measured rather than estimated. Run
+this every hour from a systemd timer (`OnBootSec=1h`, `OnUnitActiveSec=1h`):
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/raptor-heartbeat
+state=/run/raptor-heartbeat # lost in a reboot, as it should be
+uptime_ms=$(awk '{ printf "%.0f", $1 * 1000 }' /proc/uptime)
+duration_ms=$((uptime_ms - $(cat "$state" 2>/dev/null || echo 0)))
+[ "$duration_ms" -gt 86400000 ] && duration_ms=86400000 # the most raptor takes
+memory_used_pct=$(awk '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 }
+  END { printf "%.1f", 100 * (t - a) / t }' /proc/meminfo)
+
+version=$(. /etc/os-release && echo "${VERSION_ID:-unknown}")
+body="{\"report_id\": \"$(cat /proc/sys/kernel/random/uuid)\",
+ \"boot_id\": \"$(cat /proc/sys/kernel/random/boot_id)\", \"time\": $(date +%s)000,
+ \"software_version\": \"$version\", \"crashes\": 0,
+ \"duration_ms\": $duration_ms, \"uptime_ms\": $uptime_ms,
+ \"metrics\": {\"memory_used_pct\": $memory_used_pct}}"
+
+curl --silent --show-error --fail --retry 5 \
+  -H @/etc/raptor-diag/header \
+  -d "$body" \
+  "$(cat /etc/raptor-diag/url)/heartbeats" && echo "$uptime_ms" > "$state"
+```
+
+If raptor can't be reached, the next heartbeat covers the time as well, up to 24
+hours. The script leaves `crashes` at `0` because the crash scripts above report
+those. A client that knows of crashes it could not report should send their
+number. `/proc/uptime` goes on while the device is suspended.
+
+The metrics are yours to choose. Read them back, newest first:
+
+```bash
+curl -u admin:pw localhost:8088/rest/v1/targets/device-42/heartbeats
+```
+
 ## Retry safely
 
 A script or agent that keeps reports until raptor has them should:
@@ -282,9 +322,37 @@ curl -u admin:pw 'localhost:8088/rest/v1/crashgroups?q=distributionSetId==7&sort
 ## Crash-free hours
 
 `GET /rest/v1/distributionsets/{id}/health` and the set's page in the console
-show how long devices ran the set, and how much of that was crash-free. **This
-is an estimate**: devices don't report their uptime, so raptor derives it from
-when they contact it.
+show how long devices ran the set, and how much of that was crash-free.
+`measuredHours` comes from devices that send [heartbeats](#send-heartbeats), and
+`estimatedHours` from when the others contact raptor. The console does not tell
+the two apart yet and calls it all estimated.
+
+### Measured
+
+- A heartbeat's interval counts as uptime of the set with its
+  `software_version`: the installed one, the one being installed, or one the
+  device ran before. If none has it, the installed set.
+- The interval is not crash-free if the heartbeat has `crashes`, or if the device
+  reported a crash or one of the fault reboots below with a `time` in it. The
+  report may come before or after. Crashes are counted from crash reports only.
+- If that `time` is in no interval raptor has counted, as when a board without a
+  battery-backed clock reports before it has synced, the interval the report
+  **arrived** in is not crash-free instead. raptor knows that once the next
+  heartbeat is there. If the interval with that `time` arrives later still, the
+  failure moves to it.
+- **No time counts twice.** A target that sends heartbeats gets nothing for its
+  polls. Of a heartbeat, only time not counted yet is added: not what polls
+  counted before the first heartbeat, nor what another heartbeat covered.
+- Polls count again once raptor has had no heartbeat for **3 intervals**, at least
+  3 hours and at most 12, however long the last one was. Heartbeats that were only held up then fill in what is missing, and what
+  was estimated meanwhile stays estimated.
+- raptor places the interval by the device's clock. One that seems over 30 days old, as
+  from a clock that is not set, is stored but counts for nothing, and the target
+  keeps its estimate. If the clock is ahead, the interval ends when it arrives.
+
+### Estimated
+
+Without heartbeats, raptor derives uptime from when a device contacts it.
 
 - A contact is a poll, an attribute upload, a crash or reboot report, or the
   feedback that marks a set installed. The time between two contacts counts as
@@ -298,10 +366,13 @@ when they contact it.
 - A crash or fault reboot on a set that is [not reported installed
   yet](../reference/ddi-api.md#which-set-a-report-counts-against) is counted for that
   set and leaves the hours of the installed one alone.
+
+Either way:
+
 - Counting starts when a device first contacts raptor on the set, with
-  `[diagnostics]` enabled, and never looks back: raptor keeps no record of
-  earlier polls. `since` says when. Until there is uptime, there is no
-  percentage.
+  `[diagnostics]` enabled. raptor keeps no record of earlier polls, but a
+  heartbeat can add time from before, up to 30 days back. `since` is the start of
+  the earliest time counted. Until there is uptime, there is no percentage.
 
 Where the estimate is off:
 

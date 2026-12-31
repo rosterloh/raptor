@@ -31,6 +31,7 @@ mod m20261224_000001_crash_groups;
 mod m20261226_000001_sm_type_key;
 mod m20261227_000001_report_id;
 mod m20261228_000001_crash_stacktrace;
+mod m20261230_000001_heartbeat;
 
 pub struct Migrator;
 
@@ -65,6 +66,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261226_000001_sm_type_key::Migration),
             Box::new(m20261227_000001_report_id::Migration),
             Box::new(m20261228_000001_crash_stacktrace::Migration),
+            Box::new(m20261230_000001_heartbeat::Migration),
         ]
     }
 }

@@ -353,6 +353,7 @@ async fn sweep_expires_old_reports_and_their_blobs() {
     let want = Swept {
         crashes: 1,
         reboots: 1,
+        heartbeats: 0,
         blobs: 1,
     };
     assert_eq!(swept, want);

@@ -233,7 +233,7 @@ device downloads to bypass TLS.
 
 ## Diagnostics (raptor extension)
 
-Crash and reboot reports, under `/{tenant}/diag/v1/{controllerId}` rather than
+Crash and reboot reports and heartbeats, under `/{tenant}/diag/v1/{controllerId}` rather than
 hawkBit's `controller/v1`. Authenticated like every DDI request. These routes
 exist only with [`[diagnostics] enabled = true`](configuration.md#diagnostics--crash-and-reboot-reports),
 and are handled in `raptor/src/api/diag.rs`. See
@@ -243,15 +243,22 @@ and are handled in `raptor/src/api/diag.rs`. See
 |---|---|---|
 | `POST` | `/crashes` | `multipart/form-data`, see below |
 | `POST` | `/reboots` | JSON, see [below](#reboot-body) |
+| `POST` | `/heartbeats` | JSON, see [below](#heartbeat-body) |
 
-Both answer `201` with `{"id": 17}`.
+All answer `201` with `{"id": 17}`.
 
 | Code | When |
 |---|---|
 | `400` | malformed report; nothing is stored |
 | `401` | bad or missing credentials |
 | `404` | diagnostics is off, or the target does not exist (a report never registers one) |
-| `429` | the target's hourly crash limit is reached, or a part is too large; nothing is stored. With `Retry-After` it is the hourly limit: send the report again after that many seconds. Without it a part is too large and never will fit: drop the report |
+| `429` | the target's hourly crash or heartbeat limit is reached, or a crash's part is too large; nothing is stored. With `Retry-After` it is the hourly limit: send the report again after that many seconds. Without it a part is too large and never will fit: drop the report |
+
+raptor may refuse a report before it has all of it. It then discards up to 65 MiB
+of the rest, for at most 60 seconds, before it answers, so a client that sends
+everything first still gets the answer. Beyond that it answers and closes the
+connection, and the client may only see the connection break. A `401`, or any
+answer that comes before the `100 Continue` a client asked for, is not delayed.
 
 ### Sending a report again
 
@@ -261,12 +268,13 @@ report its own `report_id`, a UUID such as
 If raptor already has a report of that kind with that id from the target, it
 answers `201` with the first report's `id`, stores nothing and counts nothing.
 
-- Without a `report_id` every request is a new report.
+- Without a `report_id` every request is a new report. A heartbeat must have one.
 - **Send the `manifest` part first.** A repeat is then recognised even while the
   target is at its hourly limit, and its attachment is not stored again. Sent
   later, a repeat at the limit gets the `429`.
 - raptor knows an id for as long as it keeps the report, so not past
-  [`retention_days` or `max_total_bytes`](configuration.md#diagnostics--crash-and-reboot-reports).
+  [`retention_days`, `heartbeat_retention_days` or `max_total_bytes`](configuration.md#diagnostics--crash-and-reboot-reports).
+  A heartbeat repeated after that is stored again, but its time is not counted again.
 - An id used again for a different report still gets the first one's answer, and
   the new report is lost. raptor logs a warning with both ids.
 
@@ -354,3 +362,31 @@ installed set. Surrounding whitespace is ignored.
 
 Reboots are not rate limited. A retry without a [`report_id`](#sending-a-report-again)
 is stored again.
+
+### Heartbeat body
+
+```json
+{"report_id": "123e4567-e89b-42d3-a456-426614174000", "boot_id": "5f0c",
+ "time": 1700000000000, "software_version": "1.4.0",
+ "duration_ms": 3600000, "uptime_ms": 86400000, "crashes": 0,
+ "metrics": {"memory_used_pct": 41.5}}
+```
+
+Says that the device was up for `duration_ms` until `time`, which
+[measures its crash-free hours](../guides/diagnostics.md#crash-free-hours). Send
+one about every hour, each starting where the last one ended.
+
+| Key | Type | Required | Description |
+|---|---|---|---|
+| `report_id` | string | yes | UUID, see [sending a report again](#sending-a-report-again) |
+| `boot_id` | string | yes | identifies the boot, at most 64 characters |
+| `time` | integer | yes | end of the interval on the device's clock, epoch milliseconds |
+| `duration_ms` | integer | yes | how long the device was up in it, at most 24 hours, from a clock that setting the time doesn't change |
+| `crashes` | integer | yes | crashes in the interval. Any number but `0` makes it not crash-free; crashes are counted from crash reports only |
+| `uptime_ms` | integer | no | time since boot at `time` |
+| `software_version` | string | no | what the device was running, as for a crash. A late heartbeat may also name a set the device ran before |
+| `metrics` | object | no | names of at most 64 characters to finite numbers, at most 32 |
+
+Other keys are ignored. At most
+[`max_heartbeats_per_hour`](configuration.md#diagnostics--crash-and-reboot-reports)
+are taken from a target; wait for `Retry-After` and go on.
