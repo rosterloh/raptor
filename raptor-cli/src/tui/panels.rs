@@ -613,6 +613,7 @@ mod tests {
     use crate::config::Resolved;
     use crate::tui::actions::handle_key;
     use crate::tui::app::Msg;
+    use crate::tui::handle_event;
     use raptor_api_types::TargetRest;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1112,6 +1113,100 @@ mod tests {
         let before = requests_in_flight();
         type_keys(&mut app, "jp");
         assert_eq!(requests_in_flight(), before + 1);
+    }
+
+    /// Every mode with a text input.
+    fn text_modes() -> [Mode; 4] {
+        [
+            Mode::Search {
+                input: String::new(),
+                error: None,
+            },
+            Mode::TagInput {
+                cid: "dev-1".into(),
+                input: String::new(),
+            },
+            Mode::Remark {
+                action: RolloutAction::Approve,
+                id: 2,
+                name: "r2".into(),
+                input: String::new(),
+            },
+            Mode::Assign {
+                cid: "dev-1".into(),
+                action_type: "forced",
+                filter: String::new(),
+                items: vec![ds(1, "app"), ds(2, "xyq")],
+                list: ratatui::widgets::ListState::default().with_selected(Some(1)),
+            },
+        ]
+    }
+
+    fn typed(mode: &Mode) -> &str {
+        match mode {
+            Mode::Search { input, .. }
+            | Mode::TagInput { input, .. }
+            | Mode::Remark { input, .. } => input,
+            Mode::Assign { filter, .. } => filter,
+            _ => panic!("the input closed"),
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_line_paste_lands_in_the_open_input() {
+        use crossterm::event::Event;
+        for mode in text_modes() {
+            let mut app = test_app();
+            app.mode = mode;
+            assert!(handle_event(&mut app, Event::Paste("x\r\ny\t\n".into())));
+            assert!(handle_event(&mut app, Event::Paste("q\n".into())));
+            assert_eq!(typed(&app.mode), "xyq");
+            assert!(!app.should_quit);
+            assert_eq!(requests_in_flight(), 0);
+            // Enter must act on the row the pasted filter left on top.
+            if let Mode::Assign { list, .. } = &app.mode {
+                assert_eq!(list.selected(), Some(0));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn paste_without_an_input_does_nothing() {
+        use crossterm::event::Event;
+        let (mut app, _msgs, _paths) = app_on_rollout("running");
+        for focus in [Focus::Rollouts, Focus::Targets] {
+            app.focus = focus;
+            handle_event(&mut app, Event::Paste("/xpq\ny".into()));
+            assert!(matches!(app.mode, Mode::Normal));
+        }
+        app.mode = Mode::ConfirmCancel {
+            cid: "dev-1".into(),
+            aid: 1,
+        };
+        handle_event(&mut app, Event::Paste("y".into()));
+        assert!(matches!(app.mode, Mode::ConfirmCancel { .. }));
+        app.mode = Mode::Help;
+        handle_event(&mut app, Event::Paste("q".into()));
+        assert!(matches!(app.mode, Mode::Help));
+        assert!(!app.should_quit);
+        assert_eq!(requests_in_flight(), 0);
+    }
+
+    #[tokio::test]
+    async fn chords_are_not_typed_into_inputs() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for mode in text_modes() {
+            let mut app = test_app();
+            app.mode = mode;
+            for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+                handle_key(&mut app, KeyEvent::new(KeyCode::Char('x'), modifiers));
+            }
+            handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT),
+            );
+            assert_eq!(typed(&app.mode), "Z");
+        }
     }
 
     /// Between an action's reply and the refetched list the old state is still

@@ -293,6 +293,9 @@ $ raptorctl tui [--refresh <seconds>]   # default 5, 0 disables auto-refresh
 
 It respects `NO_COLOR`, works over SSH and inside tmux, and requires at least
 an 80x24 terminal.
+Pasted text goes into the open prompt or list filter, without its newlines, and
+is ignored when none is open. This needs a terminal with bracketed paste; others
+send a paste as separate keys, which run as commands.
 The assign list's title names the target and the action type. For `timeforced`
 or a maintenance window, use the [Management API](actions.md).
 The footer lists only the actions the selected rollout's state allows; `?` marks
