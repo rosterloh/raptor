@@ -62,6 +62,7 @@ username, is `409`. Deleting, disabling or demoting your own account is `400`.
 | `GET` | `/rest/v1/targets/{cid}/crashes/{crashId}/log` | download the log tail; admin only |
 | `GET` | `/rest/v1/targets/{cid}/reboots` | reboot reports |
 | `GET` | `/rest/v1/targets/{cid}/heartbeats` | heartbeats |
+| `GET` | `/rest/v1/targets/{cid}/health` | crashes and crash-free hours on the installed set, latest reboot and crash ([raptor extension](#target-health-raptor-extension)) |
 | `POST` / `GET` | `/rest/v1/targets/{cid}/metadata` | create (JSON array) / list metadata |
 
 | `GET` / `PUT` / `DELETE` | `/rest/v1/targets/{cid}/metadata/{key}` | get / update / delete one entry |
@@ -214,6 +215,34 @@ since a core can contain the device's security token; `read_only` users get
 `403`. `stacktrace` also works for a report with only a stacktrace. A crash sent
 without a log answers `404` on `log`, and one without a stacktrace on
 `stacktrace`.
+
+### Target health (raptor extension)
+
+```jsonc
+// GET /rest/v1/targets/device-42/health
+{
+  "crashCount": 2,
+  "abnormalReboots": 1,
+  "operationalHours": 310.5,
+  "measuredHours": 300.0,
+  "estimatedHours": 10.5,
+  "crashFreeHours": 308.5,
+  "crashFreePercent": 99.36,          // omitted until there is uptime
+  "since": 1700000000000,             // omitted before anything is counted
+  "lastReboot": {                     // as in GET .../reboots; omitted without one
+    "id": 12, "reason": "kernel_panic", "abnormal": true,
+    "bootId": "5f0c", "time": 1700000000000, "createdAt": 1700000003000
+  },
+  "lastCrashAt": 1700000003000        // when raptor received it; omitted without one
+}
+```
+
+The fields up to `since` mean the same as in a
+[set's health](#set-health-raptor-extension), for this target on the set it has
+installed. They start again when that set changes, and are `0` without one.
+`lastReboot` and `lastCrashAt` are the last reports to arrive, on any set. They
+go when `retention_days` deletes the reports; the counts stay. Both roles can
+read all of it.
 
 ### Crash groups (raptor extension)
 

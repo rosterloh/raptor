@@ -22,7 +22,7 @@ use crate::util::now_ms;
 use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter,
-    QuerySelect, TransactionTrait,
+    QuerySelect, QueryTrait, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -561,7 +561,7 @@ async fn add_health<C: ConnectionTrait>(
     Ok(())
 }
 
-/// A set's totals over every target that ran it.
+/// A set's totals over every target that ran it, or over one of them.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Totals {
     pub uptime_ms: i64,
@@ -574,8 +574,12 @@ pub struct Totals {
     pub since: Option<i64>,
 }
 
-pub async fn totals(st: &AppState, ds_id: i64) -> Result<Totals, AppError> {
+/// Only what `target_id` did on the set, if given.
+pub async fn totals(st: &AppState, ds_id: i64, target_id: Option<i64>) -> Result<Totals, AppError> {
     use ds_health::Column as H;
+    let rows = ds_health::Entity::find()
+        .filter(H::DsId.eq(ds_id))
+        .apply_if(target_id, |q, t| q.filter(H::TargetId.eq(t)));
     let sum = |c: H| c.into_expr().sum().cast_as("BIGINT");
     let affected = || H::Crashes.gt(0).or(H::AbnormalReboots.gt(0));
     type Row = (
@@ -586,7 +590,8 @@ pub async fn totals(st: &AppState, ds_id: i64) -> Result<Totals, AppError> {
         Option<i64>,
         Option<i64>,
     );
-    let row: Option<Row> = ds_health::Entity::find()
+    let row: Option<Row> = rows
+        .clone()
         .select_only()
         .expr(sum(H::UptimeMs))
         .expr(sum(H::CrashedMs))
@@ -594,18 +599,11 @@ pub async fn totals(st: &AppState, ds_id: i64) -> Result<Totals, AppError> {
         .expr(sum(H::Crashes))
         .expr(sum(H::AbnormalReboots))
         .expr(H::Since.into_expr().min())
-        .filter(H::DsId.eq(ds_id))
         .into_tuple()
         .one(&st.db)
         .await?;
     let (uptime, crashed, measured, crashes, reboots, since) = row.unwrap_or_default();
-    let affected_targets = sea_orm::PaginatorTrait::count(
-        ds_health::Entity::find()
-            .filter(H::DsId.eq(ds_id))
-            .filter(affected()),
-        &st.db,
-    )
-    .await?;
+    let affected_targets = sea_orm::PaginatorTrait::count(rows.filter(affected()), &st.db).await?;
     Ok(Totals {
         uptime_ms: uptime.unwrap_or(0),
         crashed_ms: crashed.unwrap_or(0),

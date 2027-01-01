@@ -145,14 +145,35 @@ pub fn crash_free_label(percent: Option<f64>) -> String {
 }
 
 /// The hours behind [`crash_free_label`] and when counting them began.
-pub fn crash_free_note(h: &raptor_api_types::DsHealthRest) -> String {
-    match h.since {
+pub fn crash_free_note(crash_free: f64, operational: f64, since: Option<i64>) -> String {
+    match since {
         None => "no uptime recorded yet".into(),
         Some(since) => format!(
-            "~{:.1} of {:.1} h · since {}",
-            h.crash_free_hours,
-            h.operational_hours,
+            "~{crash_free:.1} of {operational:.1} h · since {}",
             format_ts(since)
+        ),
+    }
+}
+
+/// Whether there is anything to say about a target's health. Counting starts
+/// at `since`, so without one the counts are all zero.
+pub fn has_health(h: &raptor_api_types::TargetHealthRest) -> bool {
+    h.since.is_some() || h.last_reboot.is_some() || h.last_crash_at.is_some()
+}
+
+/// The line under a target's crash count. The count is for the installed set,
+/// the latest crash for any.
+pub fn target_crashes_note(now_ms: i64, h: &raptor_api_types::TargetHealthRest) -> String {
+    let counted = match (h.since, h.abnormal_reboots) {
+        (None, _) => "nothing counted yet".into(),
+        (_, 1) => "1 abnormal reboot".into(),
+        (_, n) => format!("{n} abnormal reboots"),
+    };
+    match h.last_crash_at {
+        None => counted,
+        at => format!(
+            "{counted} · last crash on any set {} ago",
+            relative_age(now_ms, at)
         ),
     }
 }
@@ -953,13 +974,27 @@ mod tests {
 
     #[test]
     fn crash_free_note_names_the_start() {
-        let mut h = raptor_api_types::DsHealthRest::default();
-        assert_eq!(crash_free_note(&h), "no uptime recorded yet");
-        h.operational_hours = 12.0;
-        h.crash_free_hours = 11.04;
-        h.since = Some(0);
+        assert_eq!(crash_free_note(0.0, 0.0, None), "no uptime recorded yet");
         let want = format!("~11.0 of 12.0 h · since {}", format_ts(0));
-        assert_eq!(crash_free_note(&h), want);
+        assert_eq!(crash_free_note(11.04, 12.0, Some(0)), want);
+    }
+
+    #[test]
+    fn target_health_shows_once_there_is_something_to_say() {
+        let mut h = raptor_api_types::TargetHealthRest::default();
+        assert!(!has_health(&h));
+        h.last_crash_at = Some(0);
+        assert!(has_health(&h));
+        assert_eq!(
+            target_crashes_note(7_200_000, &h),
+            "nothing counted yet · last crash on any set 2h ago"
+        );
+        // Reports expire, the counts don't.
+        h.last_crash_at = None;
+        h.since = Some(0);
+        h.abnormal_reboots = 1;
+        assert!(has_health(&h));
+        assert_eq!(target_crashes_note(0, &h), "1 abnormal reboot");
     }
 
     #[test]

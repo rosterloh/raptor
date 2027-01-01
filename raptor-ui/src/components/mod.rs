@@ -99,6 +99,10 @@ pub const PAGE_TITLE: &str =
 pub const PAGE_CAPTION: &str = "mt-0.5 font-mono text-xs text-muted-foreground";
 /// The square surface around tables and lists. [`ui::Card`] adds padding to it.
 pub const PANEL: &str = "border border-border-soft bg-card";
+/// The value of a detail-page tile, and the line under it.
+pub const FIGURE: &str =
+    "font-display mt-1.5 text-[28px] leading-none font-bold tabular-nums text-foreground";
+pub const FIGURE_NOTE: &str = "mt-1.5 font-mono text-[11px] text-muted-foreground";
 pub const TABLE: &str = "w-full border-collapse text-sm";
 pub const TH: &str =
     "border-b border-border-soft px-3 py-2 text-left font-medium text-muted-foreground";

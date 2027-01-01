@@ -813,4 +813,17 @@ fn diagnostics_shapes() {
         "measuredHours": 0.0, "estimatedHours": 0.0,
         "crashFreeHours": 0.0
     }));
+    round_trip::<TargetHealthRest>(json!({
+        "crashCount": 2, "abnormalReboots": 1, "operationalHours": 10.5,
+        "measuredHours": 8.0, "estimatedHours": 2.5,
+        "crashFreeHours": 9.25, "crashFreePercent": 88.1, "since": 5,
+        "lastReboot": {
+            "id": 1, "reason": "power_on", "abnormal": false, "bootId": "b1", "time": 5, "createdAt": 6
+        },
+        "lastCrashAt": 7
+    }));
+    round_trip::<TargetHealthRest>(json!({
+        "crashCount": 0, "abnormalReboots": 0, "operationalHours": 0.0,
+        "measuredHours": 0.0, "estimatedHours": 0.0, "crashFreeHours": 0.0
+    }));
 }

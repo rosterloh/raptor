@@ -1,5 +1,5 @@
-//! `/rest/v1/distributionsets/{id}/health` (#192), and what the uptime
-//! tracking behind it may and may not do to a device's poll.
+//! `/rest/v1/distributionsets/{id}/health` (#192) and
+//! `/rest/v1/targets/{cid}/health` (#294), and what the uptime tracking behind it may and may not do to a device's poll.
 
 use crate::common::{
     self, assign, body_json, create_ds, create_target, ddi_get, fake_core, post_crash, req,
@@ -9,9 +9,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use migration::{Migrator, MigratorTrait};
-use raptor::entity::target_uptime;
+use raptor::entity::{crash_report, reboot_report, target_uptime};
 use raptor::state::AppState;
-use sea_orm::sea_query::ExprTrait;
+use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -25,8 +25,15 @@ async fn poll(app: &Router, cid: &str) -> StatusCode {
 }
 
 async fn health(app: &Router, ds: i64) -> Value {
-    let uri = format!("/rest/v1/distributionsets/{ds}/health");
-    let resp = app.clone().oneshot(req("GET", &uri, None)).await.unwrap();
+    get(app, &format!("/rest/v1/distributionsets/{ds}/health")).await
+}
+
+async fn target_health(app: &Router, cid: &str) -> Value {
+    get(app, &format!("/rest/v1/targets/{cid}/health")).await
+}
+
+async fn get(app: &Router, uri: &str) -> Value {
+    let resp = app.clone().oneshot(req("GET", uri, None)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     body_json(resp).await
 }
@@ -123,6 +130,111 @@ async fn crashes_and_abnormal_reboots_spoil_the_hour() {
     );
     assert_eq!(v["affectedTargets"], 1);
     assert_minutes(&v, "crashFreeHours", free);
+}
+
+#[tokio::test]
+async fn a_targets_health_without_reports_or_an_installed_set() {
+    let _stopped = stop_clock();
+    let (app, _) = setup_diagnostics(|_| {}).await;
+    create_target(&app, "dev-1").await;
+    let empty = json!({
+        "crashCount": 0, "abnormalReboots": 0,
+        "operationalHours": 0.0, "crashFreeHours": 0.0,
+        "measuredHours": 0.0, "estimatedHours": 0.0
+    });
+    assert_eq!(target_health(&app, "dev-1").await, empty);
+    let gone = req("GET", "/rest/v1/targets/ghost/health", None);
+    assert_eq!(status(&app, gone).await, StatusCode::NOT_FOUND);
+
+    // Reports count for no set, but are still the latest.
+    let before = raptor::util::now_ms();
+    post_crash(&app, "dev-1", "app", &fake_core("a"), None).await;
+    reboot(&app, "dev-1", "kernel_panic").await;
+    let mut v = target_health(&app, "dev-1").await;
+    let fields = v.as_object_mut().unwrap();
+    assert!(fields.remove("lastCrashAt").unwrap().as_i64().unwrap() >= before);
+    assert_eq!(
+        fields.remove("lastReboot").unwrap()["reason"],
+        "kernel_panic"
+    );
+    assert_eq!(v, empty);
+}
+
+/// The counts are one target's on its installed set, the latest reports its
+/// own on any set.
+#[tokio::test]
+async fn a_targets_health_restarts_with_its_set() {
+    let _stopped = stop_clock();
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    let old = running(&app, &st, "dev-1").await;
+    create_target(&app, "dev-2").await;
+    set_installed(&st, "dev-2", old).await;
+    poll(&app, "dev-2").await;
+    rewind(&st, 10).await;
+    poll(&app, "dev-2").await;
+    post_crash(&app, "dev-1", "app", &fake_core("a"), None).await;
+    reboot(&app, "dev-1", "kernel_panic").await;
+    reboot(&app, "dev-1", "power_on").await;
+
+    let v = target_health(&app, "dev-1").await;
+    assert_eq!(
+        (&v["crashCount"], &v["abnormalReboots"]),
+        (&json!(1), &json!(1))
+    );
+    assert_minutes(&v, "operationalHours", 10.0);
+    assert_minutes(&v, "estimatedHours", 10.0);
+    assert!(v["crashFreePercent"].as_f64().unwrap() < 100.0);
+    assert!(v["since"].as_i64().unwrap() > 0);
+    let reboots = get(&app, "/rest/v1/targets/dev-1/reboots").await;
+    assert_eq!(v["lastReboot"], reboots["content"][0]);
+    assert_eq!(v["lastReboot"]["reason"], "power_on");
+    let crashes = get(&app, "/rest/v1/targets/dev-1/crashes").await;
+    assert_eq!(v["lastCrashAt"], crashes["content"][0]["createdAt"]);
+    let last = (v["lastReboot"].clone(), v["lastCrashAt"].clone());
+
+    let other = target_health(&app, "dev-2").await;
+    assert_eq!(other["crashCount"], 0);
+    assert_eq!(other["crashFreePercent"], 100.0);
+    assert!(other.get("lastReboot").is_none() && other.get("lastCrashAt").is_none());
+    assert_minutes(&health(&app, old).await, "operationalHours", 20.0);
+
+    let new = create_ds(&app, "new").await;
+    set_installed(&st, "dev-1", new).await;
+    poll(&app, "dev-1").await;
+    let v = target_health(&app, "dev-1").await;
+    assert_eq!(
+        (&v["crashCount"], &v["abnormalReboots"]),
+        (&json!(0), &json!(0))
+    );
+    assert_minutes(&v, "operationalHours", 0.0);
+    assert!(v.get("crashFreePercent").is_none(), "{v}");
+    assert_eq!((v["lastReboot"].clone(), v["lastCrashAt"].clone()), last);
+}
+
+#[tokio::test]
+async fn a_targets_counts_outlive_its_reports() {
+    let _stopped = stop_clock();
+    let (app, st) = setup_diagnostics(|_| {}).await;
+    running(&app, &st, "dev-1").await;
+    post_crash(&app, "dev-1", "app", &fake_core("a"), None).await;
+    reboot(&app, "dev-1", "kernel_panic").await;
+    crash_report::Entity::update_many()
+        .col_expr(crash_report::Column::CreatedAt, Expr::value(1_i64))
+        .exec(&st.db)
+        .await
+        .unwrap();
+    reboot_report::Entity::update_many()
+        .col_expr(reboot_report::Column::CreatedAt, Expr::value(1_i64))
+        .exec(&st.db)
+        .await
+        .unwrap();
+    raptor::domain::diagnostics::run_sweep(&st).await.unwrap();
+    let v = target_health(&app, "dev-1").await;
+    assert_eq!(
+        (&v["crashCount"], &v["abnormalReboots"]),
+        (&json!(1), &json!(1))
+    );
+    assert!(v.get("lastReboot").is_none() && v.get("lastCrashAt").is_none());
 }
 
 /// The success report ends the old set's uptime, not the poll after it.
