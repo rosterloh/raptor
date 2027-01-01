@@ -2,7 +2,7 @@
 //! mutates and never blocks (tui-design skill: layout stays fixed, only
 //! content changes).
 
-use super::app::{App, Focus, Mode, RolloutAction};
+use super::app::{App, DsSearch, Focus, Mode, RolloutAction, matching_sets};
 use super::theme::{Theme, status_color, status_glyph};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -237,9 +237,11 @@ fn draw_targets(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         Constraint::Length(11),
         Constraint::Min(10),
     ];
+    let loaded = app.targets.len();
+    let count = part_of(loaded, app.targets_total).unwrap_or_else(|| loaded.to_string());
     let title = match &app.query {
-        Some(q) => format!("Targets ({}) · q={q}", app.targets.len()),
-        None => format!("Targets ({})", app.targets.len()),
+        Some(q) => format!("Targets ({count}) · q={q}"),
+        None => format!("Targets ({count})"),
     };
     let table = Table::new(rows, widths)
         .header(
@@ -256,6 +258,11 @@ fn draw_targets(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         ))
         .row_highlight_style(theme.selection.add_modifier(Modifier::BOLD));
     f.render_stateful_widget(table, area, &mut app.table);
+}
+
+/// `200 of 250`, if there is more than what is loaded.
+fn part_of(loaded: usize, total: u64) -> Option<String> {
+    (total > loaded as u64).then(|| format!("{loaded} of {total}"))
 }
 
 /// DESIGN.md: the panel holding the selection gets the accent border.
@@ -292,9 +299,13 @@ fn draw_rollouts(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             .into()
         })
         .collect();
+    let title = match part_of(app.rollouts.len(), app.rollouts_total) {
+        Some(count) => format!("Rollouts ({count})"),
+        None => "Rollouts".into(),
+    };
     let list = List::new(items).block(panel(
         theme,
-        "Rollouts",
+        title,
         focus_border(app, theme, Focus::Rollouts),
     ));
     // Unfocused, the selection is not drawn: it is not what the keys act on.
@@ -499,6 +510,8 @@ fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         action_type,
         filter,
         items,
+        total,
+        search,
         list,
     } = &mut app.mode
     else {
@@ -506,11 +519,7 @@ fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     };
     let rect = centered(area, 60, 16);
     f.render_widget(Clear, rect);
-    let filtered: Vec<&raptor_api_types::DsRest> = items
-        .iter()
-        .filter(|d| filter.is_empty() || d.name.to_lowercase().contains(&filter.to_lowercase()))
-        .collect();
-    let rows: Vec<ListItem> = filtered
+    let rows: Vec<ListItem> = matching_sets(items, filter)
         .iter()
         .map(|d| ListItem::new(format!("{} {}:{}", d.id, d.name, d.version)))
         .collect();
@@ -518,10 +527,17 @@ fn draw_assign_modal(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     // the target gives way. 4 = the two corners and the title's padding.
     let fixed = Span::raw(format!("assign to  · {action_type}")).width() + 4;
     let cid = shorten(cid, usize::from(rect.width).saturating_sub(fixed));
+    // First, so a long filter can't push it off.
+    let state = match search {
+        DsSearch::Edited(_) | DsSearch::Sent => Some("searching…".into()),
+        DsSearch::Failed => Some("search failed".into()),
+        DsSearch::Done => part_of(items.len(), *total),
+    };
+    let state = state.map_or(String::new(), |s| format!("{s} · "));
     let filter = if filter.is_empty() {
-        " type to filter ".into()
+        format!(" {state}type to filter ")
     } else {
-        format!(" filter: {filter} ")
+        format!(" {state}filter: {filter} ")
     };
     let block = panel(
         theme,
@@ -614,7 +630,7 @@ mod tests {
     use crate::tui::actions::handle_key;
     use crate::tui::app::Msg;
     use crate::tui::handle_event;
-    use raptor_api_types::TargetRest;
+    use raptor_api_types::{PagedList, TargetRest};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -653,6 +669,12 @@ mod tests {
         App::new(Client::new(&cfg), 0)
     }
 
+    /// A list reply with nothing past its rows.
+    fn page<T>(rows: Vec<T>) -> PagedList<T> {
+        let total = rows.len() as u64;
+        PagedList::new(rows, total)
+    }
+
     fn ds(id: i64, name: &str) -> raptor_api_types::DsRest {
         serde_json::from_value(serde_json::json!({
             "id": id, "name": name, "version": "1.0", "type": "os",
@@ -675,15 +697,18 @@ mod tests {
         let mut app = test_app();
         app.handle_msg(Msg::Targets(
             0,
-            Ok(vec![target("a", "error"), target("b", "error")]),
+            Ok(page(vec![target("a", "error"), target("b", "error")])),
         ));
         app.select_last();
-        app.handle_msg(Msg::DsList("b".into(), Ok(vec![ds(7, "fw")])));
+        app.handle_msg(Msg::DsList("b".into(), Ok(page(vec![ds(7, "fw")]))));
 
         // `b` recovered and fell out of an `updateStatus==error` filter.
         app.fetch_targets();
         let generation = app.targets_gen();
-        app.handle_msg(Msg::Targets(generation, Ok(vec![target("a", "error")])));
+        app.handle_msg(Msg::Targets(
+            generation,
+            Ok(page(vec![target("a", "error")])),
+        ));
         assert_eq!(app.selected_cid().as_deref(), Some("a"));
 
         handle_key(&mut app, key(crossterm::event::KeyCode::Enter));
@@ -717,7 +742,7 @@ mod tests {
         });
 
         let mut app = test_app_at(url);
-        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw")])));
+        app.handle_msg(Msg::DsList("a".into(), Ok(page(vec![ds(7, "fw")]))));
         for _ in 0..tabs {
             handle_key(&mut app, key(KeyCode::Tab));
         }
@@ -748,7 +773,7 @@ mod tests {
     async fn assign_picker_names_target_and_type_at_the_minimum_size() {
         use crossterm::event::KeyCode;
         let mut app = test_app();
-        app.handle_msg(Msg::DsList("dev-1".into(), Ok(vec![ds(7, "fw")])));
+        app.handle_msg(Msg::DsList("dev-1".into(), Ok(page(vec![ds(7, "fw")]))));
         let s = screen(&mut app, 80, 24);
         assert!(s.contains(" assign to dev-1 · forced "), "{s}");
         assert!(s.contains("[Tab] action type"), "{s}");
@@ -756,7 +781,7 @@ mod tests {
 
         let long = format!("plant-{}-000123", "x".repeat(80));
         app.mode = Mode::Normal;
-        app.handle_msg(Msg::DsList(long, Ok(vec![ds(7, "fw")])));
+        app.handle_msg(Msg::DsList(long, Ok(page(vec![ds(7, "fw")]))));
         for c in "f".repeat(70).chars() {
             handle_key(&mut app, key(KeyCode::Char(c)));
         }
@@ -774,11 +799,11 @@ mod tests {
     async fn assign_picker_reopens_on_forced() {
         use crossterm::event::KeyCode;
         let mut app = test_app();
-        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw")])));
+        app.handle_msg(Msg::DsList("a".into(), Ok(page(vec![ds(7, "fw")]))));
         handle_key(&mut app, key(KeyCode::Tab));
         assert!(screen(&mut app, 80, 24).contains("assign to a · soft"));
         handle_key(&mut app, key(KeyCode::Esc));
-        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw")])));
+        app.handle_msg(Msg::DsList("a".into(), Ok(page(vec![ds(7, "fw")]))));
         assert!(screen(&mut app, 80, 24).contains("assign to a · forced"));
     }
 
@@ -810,8 +835,8 @@ mod tests {
 
     fn app_with_rollouts(rollouts: Vec<raptor_api_types::RolloutRest>) -> App {
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
-        app.handle_msg(Msg::Rollouts(0, Ok(rollouts)));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "in_sync")]))));
+        app.handle_msg(Msg::Rollouts(0, Ok(page(rollouts))));
         app
     }
 
@@ -855,7 +880,11 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Char('G')));
         app.handle_msg(Msg::Rollouts(
             0,
-            Ok(vec![rollout(3, "r3"), rollout(1, "r1"), rollout(2, "r2")]),
+            Ok(page(vec![
+                rollout(3, "r3"),
+                rollout(1, "r1"),
+                rollout(2, "r2"),
+            ])),
         ));
         assert_eq!(app.selected_rollout().map(|r| r.id), Some(2));
     }
@@ -879,7 +908,7 @@ mod tests {
         let (mut app, msgs) = app_at(url);
         app.handle_msg(Msg::Rollouts(
             0,
-            Ok(vec![rollout_in(1, "running"), rollout_in(2, status)]),
+            Ok(page(vec![rollout_in(1, "running"), rollout_in(2, status)])),
         ));
         app.toggle_focus();
         app.select_rollout(1);
@@ -1016,7 +1045,7 @@ mod tests {
             type_keys(&mut app, open);
             app.handle_msg(Msg::Rollouts(
                 0,
-                Ok(vec![rollout_in(3, status), rollout_in(4, status)]),
+                Ok(page(vec![rollout_in(3, status), rollout_in(4, status)])),
             ));
             assert_eq!(app.selected_rollout().map(|r| r.id), Some(4));
             type_keys(&mut app, confirm);
@@ -1043,7 +1072,7 @@ mod tests {
             .expect("no refetch");
         assert!(matches!(msg, Some(Msg::Rollouts(..))));
         let paths: Vec<_> = paths.try_iter().collect();
-        assert_eq!(paths, ["/rest/v1/rollouts?limit=50"]);
+        assert_eq!(paths, ["/rest/v1/rollouts?sort=id%3ADESC&limit=50"]);
     }
 
     /// Ctrl+P is not `p`, and Ctrl+Y does not answer a prompt.
@@ -1137,6 +1166,8 @@ mod tests {
                 action_type: "forced",
                 filter: String::new(),
                 items: vec![ds(1, "app"), ds(2, "xyq")],
+                total: 2,
+                search: DsSearch::Done,
                 list: ratatui::widgets::ListState::default().with_selected(Some(1)),
             },
         ]
@@ -1224,7 +1255,12 @@ mod tests {
         ));
         let refetch = app.rollouts_gen();
         let in_flight = requests_in_flight();
-        let running = || Ok(vec![rollout_in(1, "running"), rollout_in(2, "running")]);
+        let running = || {
+            Ok(page(vec![
+                rollout_in(1, "running"),
+                rollout_in(2, "running"),
+            ]))
+        };
 
         type_keys(&mut app, "p");
         app.handle_msg(Msg::Rollouts(before_action, running()));
@@ -1251,16 +1287,22 @@ mod tests {
         let latest = app.rollouts_gen();
         let status = |app: &App| app.rollouts[0].status.clone();
 
-        app.handle_msg(Msg::Rollouts(latest - 1, Ok(vec![rollout_in(1, "paused")])));
+        app.handle_msg(Msg::Rollouts(
+            latest - 1,
+            Ok(page(vec![rollout_in(1, "paused")])),
+        ));
         assert_eq!(status(&app), "paused", "the latest is still out");
         app.handle_msg(Msg::Rollouts(
             latest - 2,
-            Ok(vec![rollout_in(1, "running")]),
+            Ok(page(vec![rollout_in(1, "running")])),
         ));
         app.handle_msg(Msg::Rollouts(latest - 2, Err(anyhow::anyhow!("boom"))));
         assert_eq!(status(&app), "paused");
         assert!(app.errors.is_empty());
-        app.handle_msg(Msg::Rollouts(latest, Ok(vec![rollout_in(1, "stopped")])));
+        app.handle_msg(Msg::Rollouts(
+            latest,
+            Ok(page(vec![rollout_in(1, "stopped")])),
+        ));
         assert_eq!(status(&app), "stopped");
     }
 
@@ -1283,7 +1325,7 @@ mod tests {
             let mut app = test_app();
             let mut r = rollout(2, &name);
             r.status = status.into();
-            app.handle_msg(Msg::Rollouts(0, Ok(vec![r])));
+            app.handle_msg(Msg::Rollouts(0, Ok(page(vec![r]))));
             app.toggle_focus();
             type_keys(&mut app, keys);
             let s = screen(&mut app, 80, 24);
@@ -1313,8 +1355,11 @@ mod tests {
     async fn delete_in_the_picker_confirms_the_highlighted_set() {
         use crossterm::event::KeyCode;
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
-        app.handle_msg(Msg::DsList("a".into(), Ok(vec![ds(7, "fw"), ds(9, "app")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "in_sync")]))));
+        app.handle_msg(Msg::DsList(
+            "a".into(),
+            Ok(page(vec![ds(7, "fw"), ds(9, "app")])),
+        ));
         handle_key(&mut app, key(KeyCode::Char('p')));
         handle_key(&mut app, key(KeyCode::Delete));
         assert!(
@@ -1334,7 +1379,7 @@ mod tests {
         let stale = app.targets_gen() - 1;
         app.handle_msg(Msg::Targets(
             stale,
-            Ok(vec![target("unfiltered", "in_sync")]),
+            Ok(page(vec![target("unfiltered", "in_sync")])),
         ));
         assert!(app.targets.is_empty());
         assert!(app.loading, "the current request is still out");
@@ -1356,7 +1401,7 @@ mod tests {
                     line.clear();
                 }
                 let path = request.split(' ').nth(1).unwrap().to_string();
-                let page = |rows: Vec<TargetRest>| {
+                let ok = |rows: Vec<TargetRest>| {
                     let n = rows.len();
                     (
                         "200 OK",
@@ -1365,7 +1410,7 @@ mod tests {
                 };
                 let (status, body) = match path.strip_prefix("/rest/v1/targets?") {
                     None => ("404 Not Found", serde_json::json!({})),
-                    Some(q) if !q.contains("q=") => page(vec![
+                    Some(q) if !q.contains("q=") => ok(vec![
                         target("dev-001", "in_sync"),
                         target("dev-042", "in_sync"),
                     ]),
@@ -1376,7 +1421,7 @@ mod tests {
                             "message": "invalid FIQL query",
                         }),
                     ),
-                    Some(_) => page(vec![target("dev-042", "in_sync")]),
+                    Some(_) => ok(vec![target("dev-042", "in_sync")]),
                 };
                 let body = body.to_string();
                 // Before the reply, so whoever has the reply can read the path.
@@ -1456,7 +1501,7 @@ mod tests {
     }
 
     fn reply(app: &mut App, generation: u64, r: anyhow::Result<Vec<TargetRest>>) {
-        app.handle_msg(Msg::Targets(generation, r));
+        app.handle_msg(Msg::Targets(generation, r.map(page)));
     }
 
     /// Replies to an older filter, good or bad, change nothing once a newer one
@@ -1509,7 +1554,7 @@ mod tests {
     #[tokio::test]
     async fn renders_at_awkward_sizes() {
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "in_sync")]))));
         let theme = Theme::detect();
         for (w, h) in [(10, 3), (90, 24), (200, 60)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -1529,7 +1574,7 @@ mod tests {
     #[tokio::test]
     async fn history_shows_the_status_code() {
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "error")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "error")]))));
         app.detail_history = vec![
             serde_json::from_value(serde_json::json!({
                 "id": 1, "type": "closed", "messages": ["flash failed"],
@@ -1551,7 +1596,7 @@ mod tests {
             reported: "1.0".into(),
             expected: "2.0".into(),
         });
-        app.handle_msg(Msg::Targets(0, Ok(vec![t, target("b", "in_sync")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![t, target("b", "in_sync")]))));
         let text = screen(&mut app, 200, 60);
         assert!(
             text.contains("≠ reports 1.0, installed set is 2.0"),
@@ -1581,13 +1626,280 @@ mod tests {
     #[tokio::test]
     async fn assign_picker_scrolls_to_the_selection() {
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "in_sync")]))));
         let sets = (0..30).map(|i| ds(i, &format!("set{i:02}"))).collect();
-        app.handle_msg(Msg::DsList("a".into(), Ok(sets)));
+        app.handle_msg(Msg::DsList("a".into(), Ok(page(sets))));
         for _ in 0..25 {
             handle_key(&mut app, key(crossterm::event::KeyCode::Down));
         }
         assert!(screen(&mut app, 120, 40).contains("set25"));
+    }
+
+    fn targets(ids: std::ops::RangeInclusive<u32>) -> Vec<TargetRest> {
+        ids.map(|i| target(&format!("dev-{i:03}"), "in_sync"))
+            .collect()
+    }
+
+    /// The next request `target_server` got.
+    async fn next_path(
+        msgs: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
+        paths: &std::sync::mpsc::Receiver<String>,
+    ) -> String {
+        tokio::time::timeout(std::time::Duration::from_secs(10), msgs.recv())
+            .await
+            .expect("no request sent");
+        paths.try_recv().expect("no request recorded")
+    }
+
+    /// The last targets request `target_server` got, once all are answered.
+    async fn targets_path(paths: &std::sync::mpsc::Receiver<String>) -> String {
+        let answered = async {
+            while requests_in_flight() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), answered)
+            .await
+            .expect("a request hangs");
+        let sent = paths.try_iter().filter(|p| p.contains("/targets?"));
+        sent.last().expect("no targets request")
+    }
+
+    /// An app holding the first 200 of 250 targets.
+    fn app_on_first_page() -> (
+        App,
+        tokio::sync::mpsc::UnboundedReceiver<Msg>,
+        std::sync::mpsc::Receiver<String>,
+    ) {
+        let (url, paths) = target_server();
+        let (mut app, msgs) = app_at(url);
+        app.handle_msg(Msg::Targets(0, Ok(PagedList::new(targets(1..=200), 250))));
+        (app, msgs, paths)
+    }
+
+    /// Only the first 200 targets were ever listed, without a hint of the rest
+    /// (#278).
+    #[tokio::test]
+    async fn reaching_the_last_loaded_target_loads_more() {
+        let (mut app, _msgs, paths) = app_on_first_page();
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" Targets (200 of 250) ─"), "{s}");
+
+        type_keys(&mut app, "G");
+        assert!(app.loading);
+        let in_flight = requests_in_flight();
+        type_keys(&mut app, "jjG");
+        assert_eq!(requests_in_flight(), in_flight, "one request per page");
+        screen(&mut app, 80, 24);
+        let offset = app.table.offset();
+
+        app.handle_msg(Msg::Targets(app.targets_gen(), Ok(page(targets(1..=250)))));
+        assert_eq!(app.selected_cid().as_deref(), Some("dev-200"));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" Targets (250) ─"), "{s}");
+        assert_eq!(app.table.offset(), offset, "the list scrolled: {s}");
+        type_keys(&mut app, "j");
+        assert_eq!(app.selected_cid().as_deref(), Some("dev-201"));
+        type_keys(&mut app, "G");
+        assert_eq!(app.selected_cid().as_deref(), Some("dev-250"));
+        assert!(!app.loading, "there are no more to load");
+
+        assert_eq!(
+            targets_path(&paths).await,
+            "/rest/v1/targets?sort=controllerId%3AASC&limit=400"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_keeps_the_targets_loaded_so_far() {
+        let (mut app, _msgs, paths) = app_on_first_page();
+        type_keys(&mut app, "G");
+        app.handle_msg(Msg::Targets(app.targets_gen(), Ok(page(targets(1..=250)))));
+        targets_path(&paths).await;
+        app.fetch_targets();
+        let path = targets_path(&paths).await;
+        assert!(path.ends_with("&limit=400"), "{path}");
+
+        // A refused filter keeps the rows, so it must keep their number too.
+        search(&mut app, "name==");
+        let path = targets_path(&paths).await;
+        assert!(path.ends_with("&limit=200"), "{path}");
+        reply_err(&mut app);
+        app.fetch_targets();
+        let path = targets_path(&paths).await;
+        assert!(path.ends_with("&limit=400"), "{path}");
+
+        // An accepted one starts from one page again.
+        app.mode = Mode::Normal;
+        search(&mut app, "dev");
+        let generation = app.targets_gen();
+        reply(&mut app, generation, Ok(targets(1..=200)));
+        app.fetch_targets();
+        let path = targets_path(&paths).await;
+        assert!(path.ends_with("&limit=200"), "{path}");
+    }
+
+    fn reply_err(app: &mut App) {
+        let generation = app.targets_gen();
+        reply(app, generation, Err(anyhow::anyhow!("boom")));
+    }
+
+    /// A page that failed to load is asked for again.
+    #[tokio::test]
+    async fn failed_load_of_more_targets_can_be_repeated() {
+        let (mut app, _msgs, _paths) = app_on_first_page();
+        type_keys(&mut app, "G");
+        reply_err(&mut app);
+        assert_eq!(app.targets.len(), 200);
+        type_keys(&mut app, "j");
+        assert!(app.loading);
+    }
+
+    /// Requested newest first, with a hint that there are older ones (#278).
+    #[tokio::test]
+    async fn rollouts_are_newest_first_and_show_the_total() {
+        let (url, paths) = target_server();
+        let (mut app, mut msgs) = app_at(url);
+        app.fetch_rollouts();
+        let path = next_path(&mut msgs, &paths).await;
+        assert_eq!(path, "/rest/v1/rollouts?sort=id%3ADESC&limit=50");
+
+        let newest = (11..=60).rev().map(|i| rollout(i, &format!("roll{i}")));
+        app.handle_msg(Msg::Rollouts(1, Ok(PagedList::new(newest.collect(), 60))));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" Rollouts (50 of 60) ─"), "{s}");
+        assert!(s.contains("roll60"), "{s}");
+    }
+
+    fn ds_v(id: i64, version: &str) -> raptor_api_types::DsRest {
+        let mut d = ds(id, "fw");
+        d.version = version.into();
+        d
+    }
+
+    /// An open picker showing the newest 200 of 210 sets, `fw:1.11` and up.
+    fn app_in_picker() -> (
+        App,
+        tokio::sync::mpsc::UnboundedReceiver<Msg>,
+        std::sync::mpsc::Receiver<String>,
+    ) {
+        let (url, paths) = target_server();
+        let (mut app, msgs) = app_at(url);
+        let sets = (11..=210).rev().map(|i| ds_v(i, &format!("1.{i}")));
+        let sets = PagedList::new(sets.collect(), 210);
+        app.handle_msg(Msg::DsList("dev-1".into(), Ok(sets)));
+        (app, msgs, paths)
+    }
+
+    /// Makes the filter old enough to send, and ticks.
+    fn let_filter_settle(app: &mut App) {
+        if let Mode::Assign { search, .. } = &mut app.mode
+            && let DsSearch::Edited(at) = search
+        {
+            *at -= std::time::Duration::from_secs(1);
+        }
+        app.tick();
+    }
+
+    /// A set outside the loaded page could not be found, and a version never
+    /// (#278).
+    #[tokio::test]
+    async fn picker_finds_an_unloaded_set_by_version() {
+        use crossterm::event::{Event, KeyCode};
+        let (mut app, mut msgs, paths) = app_in_picker();
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" 200 of 210 · type to filter "), "{s}");
+        assert!(s.contains("210 fw:1.210"), "{s}");
+
+        type_keys(&mut app, "1.");
+        handle_event(&mut app, Event::Paste("7\n".into()));
+        app.tick();
+        assert_eq!(requests_in_flight(), 0, "sent before the typing stopped");
+        let_filter_settle(&mut app);
+        app.tick();
+        assert_eq!(requests_in_flight(), 1, "one request per edit");
+        assert!(screen(&mut app, 80, 24).contains(" searching… · filter: 1.7 "));
+        let path = next_path(&mut msgs, &paths).await;
+        assert_eq!(
+            path,
+            "/rest/v1/distributionsets?q=name%3D%3D%27%2A1.7%2A%27%2Cversion%3D%3D%27%2A1.7%2A%27\
+             &sort=id%3ADESC&limit=200"
+        );
+
+        app.handle_msg(Msg::DsSearch(
+            app.ds_search_gen(),
+            Ok(page(vec![ds_v(7, "1.7")])),
+        ));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains("7 fw:1.7 "), "{s}");
+        assert!(s.contains("╰ filter: 1.7 "), "{s}");
+        handle_key(&mut app, key(KeyCode::Enter));
+        let (status, _) = app.status.as_ref().unwrap();
+        assert_eq!(status, "assigning fw:1.7 to dev-1…");
+    }
+
+    /// Only the reply to the filter on screen counts, and only in the picker
+    /// that asked for it.
+    #[tokio::test]
+    async fn late_picker_replies_are_dropped() {
+        use crossterm::event::KeyCode;
+        let shown = |app: &App| match &app.mode {
+            Mode::Assign { items, .. } => items.len(),
+            _ => panic!("the picker closed"),
+        };
+        let one = || Ok(page(vec![ds_v(7, "1.7")]));
+        let (mut app, _msgs, _paths) = app_in_picker();
+        type_keys(&mut app, "1");
+        let_filter_settle(&mut app);
+        let first = app.ds_search_gen();
+
+        // Typing on already makes the earlier reply stale.
+        type_keys(&mut app, ".");
+        app.handle_msg(Msg::DsSearch(first, one()));
+        let_filter_settle(&mut app);
+        app.handle_msg(Msg::DsSearch(first, one()));
+        app.handle_msg(Msg::DsSearch(first, Err(anyhow::anyhow!("boom"))));
+        assert_eq!(shown(&app), 200);
+        assert!(screen(&mut app, 80, 24).contains("searching…"));
+
+        let second = app.ds_search_gen();
+        handle_key(&mut app, key(KeyCode::Esc));
+        app.handle_msg(Msg::DsSearch(second, one()));
+        assert!(matches!(app.mode, Mode::Normal), "it must not reopen");
+        let sets = vec![ds(1, "a"), ds(2, "b")];
+        app.handle_msg(Msg::DsList("dev-2".into(), Ok(page(sets))));
+        app.handle_msg(Msg::DsSearch(second, one()));
+        assert_eq!(shown(&app), 2);
+    }
+
+    /// Enter assigns at once, so a reply must not put another set under it.
+    #[tokio::test]
+    async fn picker_reply_keeps_the_highlighted_set() {
+        use crossterm::event::KeyCode;
+        let (mut app, _msgs, _paths) = app_in_picker();
+        type_keys(&mut app, "1.2");
+        handle_key(&mut app, key(KeyCode::Down));
+        assert!(matches!(&app.mode, Mode::Assign { list, .. } if list.selected() == Some(1)));
+        let_filter_settle(&mut app);
+        let sets = [211, 210, 209, 208].map(|i| ds_v(i, &format!("1.{i}")));
+        app.handle_msg(Msg::DsSearch(app.ds_search_gen(), Ok(page(sets.into()))));
+        handle_key(&mut app, key(KeyCode::Enter));
+        let (status, _) = app.status.as_ref().unwrap();
+        assert_eq!(status, "assigning fw:1.209 to dev-1…");
+    }
+
+    /// After a failed search the rows are only those loaded earlier; the
+    /// picker must not pass them off as all there is.
+    #[tokio::test]
+    async fn failed_picker_search_says_so() {
+        let (mut app, _msgs, _paths) = app_in_picker();
+        type_keys(&mut app, "1.7");
+        let_filter_settle(&mut app);
+        let r = Err(anyhow::anyhow!("boom"));
+        app.handle_msg(Msg::DsSearch(app.ds_search_gen(), r));
+        let s = screen(&mut app, 80, 24);
+        assert!(s.contains(" search failed · filter: 1.7 "), "{s}");
+        assert!(s.contains("distribution sets: boom"), "{s}");
     }
 
     #[test]
@@ -1601,7 +1913,7 @@ mod tests {
     #[tokio::test]
     async fn detail_failure_for_another_target_is_not_an_error() {
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "in_sync")]))));
         app.handle_msg(Msg::Detail("gone".into(), Err(anyhow::anyhow!("boom"))));
         assert!(app.errors.is_empty());
     }
@@ -1609,7 +1921,7 @@ mod tests {
     #[tokio::test]
     async fn esc_does_not_quit_and_footer_follows_the_mode() {
         let mut app = test_app();
-        app.handle_msg(Msg::Targets(0, Ok(vec![target("a", "in_sync")])));
+        app.handle_msg(Msg::Targets(0, Ok(page(vec![target("a", "in_sync")]))));
         handle_key(&mut app, key(crossterm::event::KeyCode::Esc));
         assert!(!app.should_quit);
         handle_key(&mut app, key(crossterm::event::KeyCode::Char('/')));

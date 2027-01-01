@@ -1,11 +1,11 @@
+use super::ListArgs;
 use crate::client::Client;
 use anyhow::Result;
 use raptor_api_types::{PagedList, RolloutCreate, RolloutRest};
 
-/// Backs both the TUI's rollout widget and `raptorctl rollout list`.
-pub async fn list(c: &Client) -> Result<Vec<RolloutRest>> {
-    let paged: PagedList<RolloutRest> = c.get("/rest/v1/rollouts?limit=50").await?;
-    Ok(paged.content)
+pub async fn list(c: &Client, args: &ListArgs) -> Result<PagedList<RolloutRest>> {
+    c.get(&format!("/rest/v1/rollouts{}", args.query_string()))
+        .await
 }
 
 pub async fn get(c: &Client, id: i64) -> Result<RolloutRest> {

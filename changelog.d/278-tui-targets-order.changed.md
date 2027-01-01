@@ -1,0 +1,1 @@
+- `raptorctl tui` sorts targets by controller ID (#278)

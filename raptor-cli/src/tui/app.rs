@@ -7,7 +7,7 @@ use crate::api;
 use crate::client::Client;
 use anyhow::{Result, anyhow};
 use raptor_api_types::{
-    ActionRest, ActionStatusRest, DsRest, RolloutRest, SystemStatistics, TargetRest,
+    ActionRest, ActionStatusRest, DsRest, PagedList, RolloutRest, SystemStatistics, TargetRest,
 };
 use ratatui::widgets::{ListState, TableState};
 use std::collections::{BTreeMap, HashMap};
@@ -20,16 +20,27 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 /// stuck request piling up on every refresh tick.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Targets loaded at first, and added each time the selection reaches the end.
+const TARGETS_PAGE: u64 = 200;
+const ROLLOUTS_PAGE: u64 = 50;
+const DS_PAGE: u64 = 200;
+
+/// How long the picker's filter must be left alone before it is sent.
+const FILTER_DEBOUNCE: Duration = Duration::from_millis(200);
+
 pub enum Msg {
     /// Tagged with the request generation: an auto-refresh still in flight
     /// when a new filter is applied must not overwrite the filtered result.
-    Targets(u64, Result<Vec<TargetRest>>),
+    Targets(u64, Result<PagedList<TargetRest>>),
     Detail(String, Result<(Vec<ActionRest>, Vec<ActionStatusRest>)>),
     /// Tagged like `Targets`: a list requested before an action must not
     /// replace the one fetched after it.
-    Rollouts(u64, Result<Vec<RolloutRest>>),
+    Rollouts(u64, Result<PagedList<RolloutRest>>),
     Stats(Result<SystemStatistics>),
-    DsList(String, Result<Vec<DsRest>>),
+    /// Opens the picker for this target.
+    DsList(String, Result<PagedList<DsRest>>),
+    /// The sets matching the picker's filter, tagged like `Targets`.
+    DsSearch(u64, Result<PagedList<DsRest>>),
     Done(Result<String>),
     /// `Done` for an action on the rollout with this id.
     RolloutDone(i64, RolloutAction, Result<String>),
@@ -128,6 +139,17 @@ impl RolloutAction {
     }
 }
 
+/// Where the picker's rows stand against its filter. Until the server answers
+/// they are the earlier rows that match it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DsSearch {
+    /// Edited at this time and not sent yet.
+    Edited(Instant),
+    Sent,
+    Done,
+    Failed,
+}
+
 /// Modes that act on a target or rollout carry its ID, captured when the mode
 /// opened: a refresh while the prompt is up can drop or reorder rows, and the
 /// action must still land on the one the operator chose.
@@ -143,7 +165,11 @@ pub enum Mode {
         /// Wire name of the action type Enter sends.
         action_type: &'static str,
         filter: String,
+        /// See [`matching_sets`] for the rows shown.
         items: Vec<DsRest>,
+        /// How many sets match on the server.
+        total: u64,
+        search: DsSearch,
         /// Indexes the filtered list; kept across frames for its scroll offset.
         list: ListState,
     },
@@ -190,6 +216,10 @@ pub struct App {
     pub tx: UnboundedSender<Msg>,
 
     pub targets: Vec<TargetRest>,
+    /// How many match `query` on the server.
+    pub targets_total: u64,
+    /// How many a refresh asks for, so it doesn't drop the ones loaded since.
+    targets_limit: u64,
     /// Kept across frames: it holds the scroll offset as well as the selection.
     pub table: TableState,
     /// The filter `targets` was fetched with, as typed.
@@ -202,6 +232,7 @@ pub struct App {
     pub detail_actions: Vec<ActionRest>,
     pub detail_history: Vec<ActionStatusRest>,
     pub rollouts: Vec<RolloutRest>,
+    pub rollouts_total: u64,
     /// Kept across frames for the scroll offset, like `table`.
     pub rollout_list: ListState,
     rollouts_gen: u64,
@@ -210,6 +241,7 @@ pub struct App {
     /// Actions whose repeats are ignored: `None` until the reply, then the
     /// rollouts request that will show the result.
     rollout_actions: HashMap<(i64, RolloutAction), Option<u64>>,
+    ds_search_gen: u64,
     pub stats: Option<SystemStatistics>,
 
     pub focus: Focus,
@@ -232,6 +264,8 @@ impl App {
             client: Arc::new(client),
             tx,
             targets: Vec::new(),
+            targets_total: 0,
+            targets_limit: TARGETS_PAGE,
             table: TableState::default(),
             query: None,
             pending_query: None,
@@ -239,10 +273,12 @@ impl App {
             detail_actions: Vec::new(),
             detail_history: Vec::new(),
             rollouts: Vec::new(),
+            rollouts_total: 0,
             rollout_list: ListState::default(),
             rollouts_gen: 0,
             rollouts_seen: 0,
             rollout_actions: HashMap::new(),
+            ds_search_gen: 0,
             stats: None,
             focus: Focus::Targets,
             mode: Mode::Normal,
@@ -266,6 +302,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub fn ds_search_gen(&self) -> u64 {
+        self.ds_search_gen
+    }
+
+    #[cfg(test)]
     pub fn rollouts_gen(&self) -> u64 {
         self.rollouts_gen
     }
@@ -284,6 +325,7 @@ impl App {
         {
             self.status = None;
         }
+        self.send_due_ds_search();
         let due = self.refresh > Duration::ZERO && self.last_refresh.elapsed() >= self.refresh;
         // Skip while the last refresh is still out; the timeout bounds the wait.
         if due && !self.loading {
@@ -335,12 +377,16 @@ impl App {
                 .as_ref()
                 .or(self.query.as_ref())
                 .and_then(|text| target_fiql(text)),
-            sort: None,
-            limit: Some(200),
+            // Unsorted, Postgres may return other rows each time.
+            sort: Some("controllerId:ASC".into()),
+            limit: Some(match self.pending_query {
+                Some(_) => TARGETS_PAGE,
+                None => self.targets_limit,
+            }),
             offset: None,
         };
         self.spawn(
-            async move { Ok(api::targets::list(&client, &args).await?.content) },
+            async move { api::targets::list(&client, &args).await },
             move |r| Msg::Targets(generation, r),
         );
     }
@@ -349,8 +395,13 @@ impl App {
         self.rollouts_gen += 1;
         let generation = self.rollouts_gen;
         let client = self.client.clone();
+        let args = api::ListArgs {
+            sort: Some("id:DESC".into()),
+            limit: Some(ROLLOUTS_PAGE),
+            ..Default::default()
+        };
         self.spawn(
-            async move { api::rollouts::list(&client).await },
+            async move { api::rollouts::list(&client, &args).await },
             move |r| Msg::Rollouts(generation, r),
         );
     }
@@ -384,15 +435,84 @@ impl App {
     }
 
     pub fn fetch_ds_list(&self, cid: String) {
+        self.request_sets(None, move |r| Msg::DsList(cid, r));
+    }
+
+    fn request_sets(
+        &self,
+        q: Option<String>,
+        wrap: impl FnOnce(Result<PagedList<DsRest>>) -> Msg + Send + 'static,
+    ) {
         let client = self.client.clone();
         let args = api::ListArgs {
-            limit: Some(200),
-            ..Default::default()
+            q,
+            sort: Some("id:DESC".into()),
+            limit: Some(DS_PAGE),
+            offset: None,
         };
         self.spawn(
-            async move { Ok(api::distribution_sets::list(&client, &args).await?.content) },
-            move |r| Msg::DsList(cid, r),
+            async move { api::distribution_sets::list(&client, &args).await },
+            wrap,
         );
+    }
+
+    /// Call after every edit of the picker's filter.
+    pub fn ds_filter_edited(&mut self) {
+        if let Mode::Assign { list, search, .. } = &mut self.mode {
+            list.select_first();
+            *search = DsSearch::Edited(Instant::now());
+            // From here on a reply to the previous filter is stale.
+            self.ds_search_gen += 1;
+        }
+    }
+
+    fn send_due_ds_search(&mut self) {
+        if let Mode::Assign { filter, search, .. } = &mut self.mode
+            && let DsSearch::Edited(at) = *search
+            && at.elapsed() >= FILTER_DEBOUNCE
+        {
+            *search = DsSearch::Sent;
+            let q = ds_fiql(filter);
+            let generation = self.ds_search_gen;
+            self.request_sets(q, move |r| Msg::DsSearch(generation, r));
+        }
+    }
+
+    fn handle_ds_search(&mut self, r: Result<PagedList<DsRest>>) {
+        // The picker may have closed, or reopened without a filter, meanwhile.
+        let Mode::Assign {
+            filter,
+            items,
+            total,
+            search,
+            list,
+            ..
+        } = &mut self.mode
+        else {
+            return;
+        };
+        if *search != DsSearch::Sent {
+            return;
+        }
+        match r {
+            Ok(page) => {
+                // Enter must still act on the set highlighted before the reply.
+                let before = list
+                    .selected()
+                    .and_then(|i| matching_sets(items, filter).get(i).map(|d| d.id));
+                *items = page.content;
+                *total = page.total;
+                *search = DsSearch::Done;
+                let row = matching_sets(items, filter)
+                    .iter()
+                    .position(|d| Some(d.id) == before);
+                list.select(Some(row.unwrap_or(0)));
+            }
+            Err(e) => {
+                *search = DsSearch::Failed;
+                self.set_status(format!("distribution sets: {e}"));
+            }
+        }
     }
 
     fn record<T>(&mut self, source: &'static str, r: Result<T>) -> Option<T> {
@@ -417,11 +537,13 @@ impl App {
                     // The rows on screen still match `query`, so not stale.
                     (Some(input), Err(e)) => self.reject_search(input, e.to_string()),
                     (pending, r) => {
-                        if let Some(rows) = self.record("targets", r) {
+                        if let Some(page) = self.record("targets", r) {
                             if let Some(input) = pending {
+                                self.targets_limit = TARGETS_PAGE;
                                 self.query = (!input.trim().is_empty()).then_some(input);
                             }
-                            self.set_targets(rows);
+                            self.targets_total = page.total;
+                            self.set_targets(page.content);
                         }
                     }
                 }
@@ -440,10 +562,11 @@ impl App {
             Msg::Rollouts(generation, _) if generation < self.rollouts_seen => {}
             Msg::Rollouts(generation, r) => {
                 self.rollouts_seen = generation;
-                if let Some(r) = self.record("rollouts", r) {
+                if let Some(page) = self.record("rollouts", r) {
                     self.rollout_actions
                         .retain(|_, refetch| refetch.is_none_or(|g| generation < g));
-                    self.set_rollouts(r);
+                    self.rollouts_total = page.total;
+                    self.set_rollouts(page.content);
                 }
             }
             Msg::Stats(r) => {
@@ -451,19 +574,23 @@ impl App {
                     self.stats = Some(s);
                 }
             }
-            Msg::DsList(cid, Ok(items)) => {
+            Msg::DsList(cid, Ok(page)) => {
                 // The operator may have opened another prompt meanwhile.
                 if matches!(self.mode, Mode::Normal) {
                     self.mode = Mode::Assign {
                         cid,
                         action_type: "forced",
                         filter: String::new(),
-                        items,
+                        items: page.content,
+                        total: page.total,
+                        search: DsSearch::Done,
                         list: ListState::default().with_selected(Some(0)),
                     };
                 }
             }
             Msg::DsList(_, Err(e)) => self.set_status(format!("distribution sets: {e}")),
+            Msg::DsSearch(generation, _) if generation != self.ds_search_gen => {}
+            Msg::DsSearch(_, r) => self.handle_ds_search(r),
             Msg::Done(Ok(msg)) => {
                 self.set_status(msg);
                 self.refresh_all();
@@ -582,6 +709,20 @@ impl App {
         if self.table.selected() != before {
             self.on_selection_changed();
         }
+        self.load_more_targets();
+    }
+
+    /// Asks for another page once the selection is on the last loaded target.
+    fn load_more_targets(&mut self) {
+        let loaded = self.targets.len();
+        let at_end = self.table.selected().is_some_and(|i| i + 1 == loaded);
+        let limit = loaded as u64 + TARGETS_PAGE;
+        // A held key must not supersede its own request on every repeat.
+        let asked = self.loading && self.targets_limit >= limit;
+        if at_end && self.targets_total > loaded as u64 && self.pending_query.is_none() && !asked {
+            self.targets_limit = limit;
+            self.fetch_targets();
+        }
     }
 
     fn on_selection_changed(&mut self) {
@@ -612,9 +753,55 @@ fn target_fiql(text: &str) -> Option<String> {
     (!term.is_empty()).then(|| format!("name=='*{term}*',controllerId=='*{term}*'"))
 }
 
+/// The picker's rows: the loaded sets whose name or version contains `filter`.
+pub fn matching_sets<'a>(items: &'a [DsRest], filter: &str) -> Vec<&'a DsRest> {
+    let filter = filter.to_lowercase();
+    items
+        .iter()
+        .filter(|d| {
+            d.name.to_lowercase().contains(&filter) || d.version.to_lowercase().contains(&filter)
+        })
+        .collect()
+}
+
+/// The FIQL for [`matching_sets`]. Everything typed is literal, `*` included.
+fn ds_fiql(filter: &str) -> Option<String> {
+    if filter.is_empty() {
+        return None;
+    }
+    // shortcut: FIQL reads `\*` as a literal star and can't say "a backslash,
+    // then anything", so text ending in `\` only matches at the end of a name
+    // or version, until the server's wildcard syntax can.
+    let tail = if filter.ends_with('\\') { "" } else { "*" };
+    // Twice: once for the wildcard syntax, once for the quotes around it.
+    let term = filter
+        .replace('*', r"\*")
+        .replace('\\', r"\\")
+        .replace('\'', r"\'");
+    Some(format!("name=='*{term}{tail}',version=='*{term}{tail}'"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::target_fiql;
+    use super::{ds_fiql, target_fiql};
+
+    #[test]
+    fn picker_filter_is_sent_literally() {
+        for (typed, value) in [
+            ("1.205", "*1.205*"),
+            ("x,y;(z)==\"", "*x,y;(z)==\"*"),
+            ("it's", r"*it\'s*"),
+            ("a*b%_", r"*a\\*b%_*"),
+            (r"back\slash", r"*back\\slash*"),
+            (r"end\", r"*end\\"),
+        ] {
+            assert_eq!(
+                ds_fiql(typed),
+                Some(format!("name=='{value}',version=='{value}'"))
+            );
+        }
+        assert_eq!(ds_fiql(""), None);
+    }
 
     #[test]
     fn plain_text_becomes_a_contains_match_and_fiql_is_kept() {
