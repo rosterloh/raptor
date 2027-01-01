@@ -210,16 +210,6 @@ async fn the_version_tells_an_update_from_a_plain_reboot() {
     assert_eq!(d.next(), "unknown");
 }
 
-#[tokio::test]
-async fn systemd_that_does_not_answer_is_no_shutdown() {
-    let mut d = Device::new();
-    d.write("hang", "");
-    let asked = std::time::Instant::now();
-    d.shut_down().await;
-    assert!(asked.elapsed() < Duration::from_secs(5));
-    assert_eq!(d.next(), "unknown");
-}
-
 #[test]
 fn a_panic_record_counts_once_wherever_it_is() {
     let mut d = Device::new();

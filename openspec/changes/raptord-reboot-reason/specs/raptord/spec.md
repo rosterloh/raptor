@@ -63,3 +63,31 @@ A panic record SHALL count once, also after it was moved or was gone for some bo
 #### Scenario: Fallback with the recipe
 - **WHEN** an update was installed and the old slot boots again
 - **THEN** the recipe's unit leaves the reason, and `firmware_update_failed` is reported
+
+## MODIFIED Requirements
+
+### Requirement: Heartbeats
+`raptord` SHALL spool a heartbeat every `[heartbeat] interval_secs`, 3600 by default, and one when it is stopped; `0` SHALL turn them off. Each SHALL have the boot id, the time, the time since boot, the software version as for a crash, and the time since the last heartbeat of the same boot, or since boot, up to 24 hours. Both times SHALL come from a clock that includes suspends and that setting the time does not change. Nothing SHALL be written to disk between heartbeats.
+
+#### Scenario: Clock jump
+- **WHEN** the wall clock is set a day back or 50 years ahead between two hourly heartbeats
+- **THEN** the later one still covers one hour
+
+#### Scenario: Suspend
+- **WHEN** a device is suspended for 8 hours
+- **THEN** the first heartbeat after it covers them
+
+#### Scenario: Restart
+- **WHEN** `raptord` is stopped or killed, and started again in the same boot
+- **THEN** the next heartbeat starts where the last one ended
+
+#### Scenario: Shutdown while offline
+- **WHEN** the device shuts down and neither the server nor `systemctl` answers
+- **THEN** a last heartbeat is spooled within a second or two, and `raptord` exits right after it with `[reboot] enabled = false`, or else within the unit's stop timeout
+
+### Requirement: Running under systemd
+The unit SHALL be `Type=notify`, sandboxed and memory limited, and SHALL start without waiting for the network. On SIGTERM `raptord` SHALL exit at once, also during an upload, and keep the report. With reboot reports on, it SHALL first wait up to 5 seconds for systemd to say whether the system is shutting down.
+
+#### Scenario: Stop during an upload
+- **WHEN** SIGTERM arrives while the server has not answered
+- **THEN** `raptord` exits within a second or two, if systemd answers, and the report is still spooled

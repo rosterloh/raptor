@@ -24,9 +24,10 @@ const HEAD: u64 = 64;
 const MAX_USED: usize = 1024;
 /// `linux/watchdog.h`: the watchdog caused the last reset.
 const WDIOF_CARDRESET: u32 = 0x20;
-/// During a shutdown VMs took up to 465 ms to answer. A later answer is lost, and the
-/// reboot `unknown`, but nothing may hold up the stop for long.
-const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Without an answer a clean reboot becomes `unknown`. During a shutdown VMs took up to
+/// 465 ms, and a busy device may take longer. The rest of the stop has to fit into the
+/// unit's `TimeoutStopSec=10` as well.
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// raptor refuses any other.
 pub const REASONS: [&str; 23] = [

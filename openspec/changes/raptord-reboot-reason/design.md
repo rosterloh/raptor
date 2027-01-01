@@ -5,8 +5,9 @@
 - **Shutdown or service stop: `systemctl is-system-running`.** After SIGTERM it answers
   `stopping` if `shutdown.target` is active or queued, which systemd documents as "The
   manager is shutting down". That covers reboot, poweroff, kexec and soft reboot, also
-  without logind. In VMs it took 400 to 465 ms during a
-  shutdown. `raptord` waits 1 second, after the last heartbeat is spooled.
+  without logind. In VMs it took 400 to 465 ms during a shutdown. `raptord` waits up to
+  5 seconds, after the last heartbeat is spooled. The rest of the stop is writing small
+  files, so it fits into `TimeoutStopSec=10`.
 - **A soft reboot keeps the boot id.** The next start in the same boot therefore takes
   the mark of the clean shutdown back.
 - **A panic is a record that starts with `Panic#`**, which the kernel writes. pstore

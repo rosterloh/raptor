@@ -152,8 +152,9 @@ remembers the boot id, so a restart of the service sends nothing. The first matc
   the reset. Leave a [reason](#reason-file) before each planned reboot there, or turn
   the reports off.
 - `raptord` has to be running when the shutdown starts, and systemd has to confirm the
-  shutdown within a second. Otherwise a clean reboot is `unknown`. Test VMs took 400 to
-  465 ms; a slow, busy device may take too long.
+  shutdown within 5 seconds. Otherwise a clean reboot is `unknown`. Test VMs took 400 to
+  465 ms. If systemd hangs, `raptord` stops that much later; the last heartbeat is on
+  disk before.
 
 ### Reason file
 
