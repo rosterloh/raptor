@@ -163,10 +163,13 @@ impl Spool {
 
     /// Starts a report. Nothing is kept unless it is [committed](Draft::commit).
     pub fn draft(&self, kind: Kind) -> io::Result<Draft> {
+        let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+        self.draft_as(kind, id.trim().to_owned())
+    }
+
+    /// Like [`draft`](Self::draft), with a `report_id` of the caller's.
+    pub fn draft_as(&self, kind: Kind, id: String) -> io::Result<Draft> {
         self.free_up(0, kind.room(false), false)?;
-        let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?
-            .trim()
-            .to_owned();
         let dir = self.tmp().join(&id);
         DirBuilder::new().mode(0o700).create(&dir)?;
         Ok(Draft {

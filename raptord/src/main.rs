@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use raptord::config::Config;
 use raptord::coredump::Collector;
 use raptord::heartbeat::Heartbeat;
+use raptord::reboot::{self, Reboot};
 use raptord::spool::Spool;
 use raptord::status;
 use raptord::uploader::Uploader;
@@ -26,10 +27,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Collect and upload crashes and heartbeats until stopped (the systemd service)
+    /// Collect and upload crashes, reboots and heartbeats until stopped (the systemd service)
     Run,
     /// Show the spooled reports, the last upload and the last error
     Status,
+    /// Leave the reason for the next restart, just before causing it
+    RebootReason {
+        #[arg(value_parser = reboot::REASONS)]
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -39,6 +45,11 @@ fn main() -> ExitCode {
         Command::Status => status::render(&Spool::view(cfg.spool.clone()))
             .map(|text| print!("{text}"))
             .map_err(|e| format!("reading {}: {e}", cfg.spool.dir.display())),
+        Command::RebootReason { name } => {
+            let path = reboot::reason_file(&cfg);
+            reboot::write_synced(&path, &format!("{name}\n"))
+                .map_err(|e| format!("writing {}: {e}", path.display()))
+        }
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -52,6 +63,16 @@ fn main() -> ExitCode {
 fn run(cfg: Config) -> Result<(), String> {
     let spool = Spool::open(cfg.spool.clone())
         .map_err(|e| format!("opening {}: {e}", cfg.spool.dir.display()))?;
+    let reboot = match cfg.reboot.enabled {
+        true => Some(Reboot::new(&cfg, spool.clone()).map_err(|e| e.to_string())?),
+        false => None,
+    };
+    if let Some(reboot) = &reboot
+        && let Err(e) = reboot.report()
+    {
+        // The next start tries again.
+        eprintln!("<4>this reboot is not reported: {e}");
+    }
     let mut state_file = None;
     let mut crashes = Default::default();
     if cfg.coredump.enabled {
@@ -83,6 +104,10 @@ fn run(cfg: Config) -> Result<(), String> {
         notify("STOPPING=1");
         if let Some(h) = &mut heartbeat {
             h.last();
+        }
+        // After the heartbeat, which a slow answer from systemd must not cost.
+        if let Some(r) = &reboot {
+            r.stopping().await;
         }
         Ok(())
     });

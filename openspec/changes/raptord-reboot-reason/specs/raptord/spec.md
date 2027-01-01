@@ -1,0 +1,61 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Reboot reports
+`raptord` SHALL spool one reboot report per boot, with the boot id, the time and the software version that was running before the restart. A restart of `raptord` in the same boot, and a kill or a power cut at any time, SHALL NOT lead to a second one. The first boot with `raptord` SHALL NOT be reported. `[reboot] enabled = false` SHALL turn this off.
+
+#### Scenario: Service restart
+- **WHEN** `raptord` is restarted in a boot it has reported
+- **THEN** no report is spooled
+
+#### Scenario: First boot
+- **WHEN** `raptord` starts for the first time on a device with an old panic record
+- **THEN** no report is spooled, and the record does not count later
+
+#### Scenario: Panic in a new release
+- **WHEN** release 2 panics and the device comes back with release 1
+- **THEN** the report has version 2
+
+### Requirement: Reboot reason sources
+The reason SHALL be the first that matches: `kernel_panic` for a new panic record in pstore or where `systemd-pstore` moves it; the reason in the reason file; `hardware_watchdog` if a watchdog's `bootstatus` says that it caused the reset; after a clean shutdown `firmware_update` if the software version changed, else `software_reset`; else `unknown`. A source that can't be read, or a reason raptor does not know, SHALL be logged and count as no match.
+
+#### Scenario: Several sources
+- **WHEN** there are a new panic record, a reason file and a clean shutdown
+- **THEN** the reason is `kernel_panic`, and the next boot uses none of them again
+
+### Requirement: Evidence is used once
+A panic record SHALL count once, also after it was moved, and another record with the same name SHALL count again. The reason file SHALL count for one start. Neither SHALL be deleted or marked as used before the report is safely spooled, and `raptord` SHALL NOT delete panic records.
+
+#### Scenario: Full spool
+- **WHEN** the report can't be spooled and `raptord` is started again with room
+- **THEN** the same panic record and reason file are used
+
+#### Scenario: Reused name
+- **WHEN** a device panics twice and both records are named `dmesg-ramoops-0`
+- **THEN** both restarts are reported as `kernel_panic`
+
+### Requirement: Clean shutdown
+`raptord` SHALL remember a clean shutdown only if systemd says that the system is shutting down when `raptord` is stopped.
+
+#### Scenario: Only the service is stopped
+- **WHEN** `raptord` is stopped, and the power is cut later
+- **THEN** the reason is `unknown`
+
+#### Scenario: Soft reboot
+- **WHEN** a soft reboot is followed by a power cut
+- **THEN** the reason is `unknown`
+
+### Requirement: Reason command
+`raptord reboot-reason <name>` SHALL write the reason file so that it survives a power cut once the command returns, and SHALL refuse a name raptor does not know.
+
+#### Scenario: Application shuts down
+- **WHEN** an application runs `raptord reboot-reason over_temperature` and powers the device off
+- **THEN** the next boot is reported as `over_temperature`
+
+### Requirement: Failed updates are not guessed
+`raptord` SHALL NOT report `firmware_update_failed` unless the reason file says so, and the documentation SHALL say that a fallback can look like `firmware_update` or `software_reset`.
+
+#### Scenario: Fallback with the recipe
+- **WHEN** an update was installed and the old slot boots again
+- **THEN** the recipe's unit leaves the reason, and `firmware_update_failed` is reported

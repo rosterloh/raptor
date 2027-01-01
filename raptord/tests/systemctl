@@ -1,4 +1,12 @@
 #!/bin/sh
-# Stands in for systemctl, by a symlink: hangs if there is a file `hang` beside it.
-[ -e "$(dirname "$0")/hang" ] && exec sleep 60
-[ "$*" = "show --property=NFailedUnits" ] && echo NFailedUnits=2
+# Stands in for systemctl, by a symlink: hangs if there is a file `hang` beside it, and
+# is shutting down if there is one named `stopping`.
+dir=$(dirname "$0")
+[ -e "$dir/hang" ] && exec sleep 60
+case "$*" in
+"show --property=NFailedUnits") echo NFailedUnits=2 ;;
+is-system-running)
+    [ -e "$dir/stopping" ] && echo stopping || echo degraded
+    exit 1
+    ;;
+esac

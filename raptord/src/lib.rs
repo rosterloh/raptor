@@ -4,6 +4,7 @@
 pub mod config;
 pub mod coredump;
 pub mod heartbeat;
+pub mod reboot;
 pub mod spool;
 pub mod status;
 pub mod uploader;

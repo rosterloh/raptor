@@ -196,3 +196,70 @@ fn sigterm_spools_the_last_heartbeat_at_once() {
         start = up;
     }
 }
+
+#[test]
+fn a_reboot_is_reported_once_and_a_shutdown_remembered() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reboot");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/systemctl");
+    std::os::unix::fs::symlink(script, dir.join("systemctl")).unwrap();
+    let config = format!(
+        "url = \"http://127.0.0.1:1\"\ncontroller_id = \"dev-1\"\n\
+         [coredump]\nenabled = false\n[heartbeat]\ninterval_secs = 0\n\
+         [spool]\ndir = {dir:?}\nmin_free_bytes = 0\n"
+    );
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    // Relative, as a socket path has to be short.
+    let notify = UnixDatagram::bind(dir.join("n")).unwrap();
+    notify
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    // Starts it, stops it and returns what it remembers.
+    let run = || {
+        let mut daemon = Daemon(
+            raptord(&dir, "run")
+                .current_dir(&dir)
+                .env("NOTIFY_SOCKET", "n")
+                .env("PATH", format!("{}:{path}", dir.display()))
+                .spawn()
+                .unwrap(),
+        );
+        let mut state = [0; 64];
+        let len = notify.recv(&mut state).unwrap();
+        assert_eq!(&state[..len], b"READY=1");
+        let pid = daemon.0.id().to_string();
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+        assert!(daemon.0.wait().unwrap().success());
+        notify.recv(&mut state).unwrap();
+        fs::read_to_string(dir.join("reboot.toml")).unwrap()
+    };
+    let reports = || fs::read_dir(dir.join("reports")).unwrap();
+    assert!(run().contains("clean = false"));
+    fs::write(dir.join("stopping"), "").unwrap();
+    let state = run();
+    assert!(state.contains("clean = true"));
+    assert_eq!(reports().count(), 0);
+
+    // As if that had been another boot. A reason file, as the machine this runs on may
+    // have a watchdog.
+    let mut reason = raptord(&dir, "reboot-reason");
+    assert!(!reason.arg("because").output().unwrap().status.success());
+    let mut reason = raptord(&dir, "reboot-reason");
+    assert!(reason.arg("low_power").status().unwrap().success());
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let state = state.replace(boot.trim(), "0b6cf8a4-5d1e-4c57-9f3e-2f6d1c0a7b11");
+    fs::write(dir.join("reboot.toml"), state).unwrap();
+    for _ in 0..2 {
+        run();
+        let report = reports().map(|d| fs::read(d.unwrap().path().join("report.json")).unwrap());
+        let reports: Vec<serde_json::Value> = report
+            .map(|r| serde_json::from_slice(&r).unwrap())
+            .collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0]["reason"], "low_power");
+        assert_eq!(reports[0]["report_id"], boot.trim());
+    }
+    assert!(!dir.join("reboot-reason").exists());
+}

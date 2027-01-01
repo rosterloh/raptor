@@ -24,7 +24,7 @@ raptor/
 │       └── auth/             # tower middleware for both auth zones
 ├── raptor-api-types/     # shared Management API DTOs (also compiles to wasm)
 ├── raptor-ui/            # Dioxus web console (wasm32)
-├── raptord/              # device agent: collects, spools and uploads crashes and heartbeats
+├── raptord/              # device agent: collects, spools and uploads crashes, reboots and heartbeats
 └── migration/            # sea-orm-migration crate (one set, both DBs)
 ```
 

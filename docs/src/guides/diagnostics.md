@@ -186,7 +186,11 @@ curl -H @/etc/raptor-diag/header \
 
 ## Report reboots
 
-Run this once per boot, from a oneshot unit after `network-online.target`. How
+[`raptord`](../reference/raptord.md#reboots) does this once per boot, and also knows
+clean reboots and firmware updates. Where it can't run, this script does the basics;
+don't use both, or each reboot counts twice.
+
+Run it once per boot, from a oneshot unit after `network-online.target`. How
 to tell the reasons apart depends on the board; this covers a kernel panic kept
 in pstore and a watchdog that reports its last reset:
 

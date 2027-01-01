@@ -13,11 +13,12 @@ use raptor::entity::{crash_report, heartbeat, reboot_report};
 use raptor::state::AppState;
 use raptord::config::Config as AgentConfig;
 use raptord::heartbeat::{Heartbeat, Now};
+use raptord::reboot::{self, Reboot};
 use raptord::spool::{Kind, Spool};
 use raptord::status::Status;
 use raptord::uploader::Uploader;
 use sea_orm::sea_query::{Expr, ExprTrait};
-use sea_orm::{EntityTrait, PaginatorTrait};
+use sea_orm::{EntityTrait, PaginatorTrait, QueryOrder};
 use serde_json::json;
 use std::fs;
 use std::io::Read;
@@ -531,4 +532,40 @@ async fn a_server_without_heartbeats_still_gets_the_crashes() {
     assert_eq!(rig.spooled(), 1);
     let none = heartbeat::Entity::find().count(&rig.st.db).await.unwrap();
     assert_eq!(none, 0);
+}
+
+#[tokio::test]
+async fn a_panic_counts_against_the_release_that_went_down() {
+    assert_eq!(reboot::REASONS, raptor::domain::diagnostics::REBOOT_REASONS);
+    let mut rig = Rig::new(|_| {}).await;
+    create_target(&rig.app, "dev-1").await;
+    rig.start();
+    let (version, root) = (rig.dir.path().join("version"), rig.dir.path().join("root"));
+    let extra = format!("software_version_file = {version:?}");
+    let boot = |n: u32, running: &str| {
+        fs::write(&version, running).unwrap();
+        let cfg = agent_config(rig.addr, &rig.dir, &extra);
+        let boot_id = format!("123e4567-e89b-42d3-a456-42661417400{n}");
+        let reboot = Reboot::in_boot(&cfg, rig.spool.clone(), &boot_id, root.clone());
+        reboot.report().unwrap();
+    };
+    // 2 panics, and the bootloader goes back to 1.
+    boot(1, "1");
+    boot(2, "2");
+    let pstore = root.join("sys/fs/pstore");
+    fs::create_dir_all(&pstore).unwrap();
+    fs::write(pstore.join("dmesg-ramoops-0"), "Panic#1 Part1\n").unwrap();
+    boot(3, "1");
+    drive(&mut rig.uploader(""), Instant::now()).await;
+    assert_eq!(rig.spooled(), 0, "{}", rig.last_error());
+    let stored = reboot_report::Entity::find().order_by_asc(reboot_report::Column::Id);
+    let stored = stored.all(&rig.st.db).await.unwrap();
+    let stored: Vec<_> = stored
+        .iter()
+        .map(|r| (r.reason.as_str(), r.software_version.as_deref()))
+        .collect();
+    assert_eq!(
+        stored,
+        [("unknown", Some("1")), ("kernel_panic", Some("2"))]
+    );
 }
