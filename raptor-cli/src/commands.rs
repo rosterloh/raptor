@@ -1580,7 +1580,12 @@ impl RolloutCreateArgs {
 pub async fn rollout(c: &Client, cmd: RolloutCmd, json: bool) -> Result<()> {
     match cmd {
         RolloutCmd::List => {
-            let rollouts = api::rollouts::list(c).await?;
+            // Oldest first, unlike the TUI: scripts may depend on the order.
+            let args = ListArgs {
+                limit: Some(50),
+                ..Default::default()
+            };
+            let rollouts = api::rollouts::list(c, &args).await?.content;
             if json {
                 return print_json(&rollouts);
             }

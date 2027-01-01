@@ -279,7 +279,7 @@ $ raptorctl tui [--refresh <seconds>]   # default 5, 0 disables auto-refresh
 | `↑↓` / `j`/`k`, `g`/`G` | move the selection in the focused panel |
 | `Tab` | switch focus between targets and rollouts; the focused panel has the accent border, and target keys (`/ a t y c f`) act only while targets are focused |
 | `/` | filter targets on the server: plain text finds names and controller IDs containing it; a query with a FIQL operator (`updateStatus==error`) is sent as typed; empty clears the filter |
-| `a` | assign a distribution set to the selected target; type to filter the list, `Enter` assigns at once |
+| `a` | assign a distribution set to the selected target; type to filter the list by name or version, `Enter` assigns at once |
 | `Tab` (in the `a` list) | change the action type: `forced` (the default each time the list opens), `soft`, `downloadonly` |
 | `Del` (in the `a` list) | delete the highlighted distribution set (`y` to confirm); refused while any action references it |
 | `Del` (rollouts focused) | delete the selected rollout, cancelling its in-flight actions at once (`y` to confirm) |
@@ -298,6 +298,11 @@ is ignored when none is open. This needs a terminal with bracketed paste; others
 send a paste as separate keys, which run as commands.
 The assign list's title names the target and the action type. For `timeforced`
 or a maintenance window, use the [Management API](actions.md).
+Targets are sorted by controller ID, and the newest sets and rollouts come first
+(`raptorctl rollout list` is oldest first). A list with more than is loaded says
+so, as in `Targets (200 of 250)`. Selecting the last loaded target loads 200
+more. The assign list shows the newest 200 sets, but its filter searches all of
+them, taking every character literally; the rollouts panel shows the newest 50.
 The footer lists only the actions the selected rollout's state allows; `?` marks
 a rollout awaiting approval. If the state changed meanwhile, the server refuses
 and its error shows in the footer.

@@ -3,7 +3,7 @@
 //! state machine for the actions that need one (tui-design skill §3, "Dialogs
 //! & Confirmation").
 
-use super::app::{App, Focus, Mode, Msg, RolloutAction};
+use super::app::{App, Focus, Mode, Msg, RolloutAction, matching_sets};
 use super::osc52;
 use crate::api;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -37,9 +37,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
         return;
     };
     input.extend(text.chars().filter(|c| !c.is_control()));
-    if let Mode::Assign { list, .. } = &mut app.mode {
-        list.select_first();
-    }
+    app.ds_filter_edited();
 }
 
 /// The text being typed in this mode, if it takes any.
@@ -304,18 +302,16 @@ fn handle_assign(app: &mut App, key: KeyEvent) {
         filter,
         items,
         list,
+        ..
     } = &mut app.mode
     else {
         return;
     };
-    let filtered: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| {
-            filter.is_empty() || d.name.to_lowercase().contains(&filter.to_lowercase())
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let filtered = matching_sets(items, filter);
+    let highlighted = list
+        .selected()
+        .and_then(|i| filtered.get(i))
+        .map(|ds| (ds.id, format!("{}:{}", ds.name, ds.version)));
     match key.code {
         KeyCode::Esc => app.mode = Mode::Normal,
         KeyCode::Down => {
@@ -325,11 +321,11 @@ fn handle_assign(app: &mut App, key: KeyEvent) {
         KeyCode::Up => list.select(Some(list.selected().unwrap_or(0).saturating_sub(1))),
         KeyCode::Backspace => {
             filter.pop();
-            list.select_first();
+            app.ds_filter_edited();
         }
         KeyCode::Char(c) => {
             filter.push(c);
-            list.select_first();
+            app.ds_filter_edited();
         }
         // `timeforced` needs a date, which the picker can't take.
         KeyCode::Tab => {
@@ -341,19 +337,13 @@ fn handle_assign(app: &mut App, key: KeyEvent) {
         }
         // Letters filter, so delete gets a key that can't be typed into it.
         KeyCode::Delete => {
-            if let Some(&idx) = list.selected().and_then(|i| filtered.get(i)) {
-                let ds = &items[idx];
-                app.mode = Mode::ConfirmDeleteDs {
-                    id: ds.id,
-                    label: format!("{}:{}", ds.name, ds.version),
-                };
+            if let Some((id, label)) = highlighted {
+                app.mode = Mode::ConfirmDeleteDs { id, label };
             }
         }
         KeyCode::Enter => {
-            if let Some(&idx) = list.selected().and_then(|i| filtered.get(i)) {
-                let ds = &items[idx];
-                let (cid, ds_id, action_type) = (cid.clone(), ds.id, *action_type);
-                let label = format!("{}:{}", ds.name, ds.version);
+            if let Some((ds_id, label)) = highlighted {
+                let (cid, action_type) = (cid.clone(), *action_type);
                 app.mode = Mode::Normal;
                 app.set_status(format!("assigning {label} to {cid}…"));
                 spawn_assign(app, cid, ds_id, action_type);
