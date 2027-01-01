@@ -27,6 +27,8 @@ pub struct Config {
     #[serde(default)]
     pub heartbeat: HeartbeatConfig,
     #[serde(default)]
+    pub reboot: RebootConfig,
+    #[serde(default)]
     pub spool: SpoolConfig,
     #[serde(default)]
     pub upload: UploadConfig,
@@ -104,6 +106,25 @@ impl HeartbeatConfig {
                 "heartbeat.disks: {n:?} must be 1 to 50 letters, digits, _ or -"
             )),
             None => Ok(()),
+        }
+    }
+}
+
+/// Why the device restarted.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RebootConfig {
+    pub enabled: bool,
+    /// Where the bootloader or an application leaves the reason. By default
+    /// `reboot-reason` in the spool directory.
+    pub reason_file: Option<PathBuf>,
+}
+
+impl Default for RebootConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reason_file: None,
         }
     }
 }

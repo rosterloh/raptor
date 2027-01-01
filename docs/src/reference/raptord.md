@@ -1,9 +1,9 @@
 # raptord
 
 `raptord` runs on the device, on Linux with systemd. It sends
-[the crashes `systemd-coredump` collects](#crashes) and an hourly
-[heartbeat](#heartbeats) to raptor, and keeps them on disk until raptor has them, so a
-crash while the device is offline is not lost.
+[the crashes `systemd-coredump` collects](#crashes), [why the device restarted](#reboots)
+and an hourly [heartbeat](#heartbeats) to raptor, and keeps them on disk until raptor has
+them, so a crash while the device is offline is not lost.
 
 > **A core dump contains the memory of the crashed program**, secrets included, and
 > `raptord` sends it by default. To keep cores on the device and send only
@@ -14,16 +14,15 @@ crash while the device is offline is not lost.
 > attach_core = false
 > ```
 
-Reboot reasons and packages are tracked in
-[#265](https://github.com/rosterloh/raptor/issues/265). Until then use the
-[script for reboots](../guides/diagnostics.md#report-reboots).
+Packages are tracked in [#265](https://github.com/rosterloh/raptor/issues/265).
 
 | Command | Does |
 |---|---|
-| `raptord run` | collects crashes and heartbeats, and uploads them until stopped; this is what the service runs |
+| `raptord run` | collects crashes, reboots and heartbeats, and uploads them until stopped; this is what the service runs |
 | `raptord status` | prints the waiting reports, the last upload and the last error, also while the service is stopped |
+| `raptord reboot-reason <name>` | leaves the [reason](#reason-file) for the next restart |
 
-Both take `--config <path>`, by default `/etc/raptord/config.toml`.
+All take `--config <path>`, by default `/etc/raptord/config.toml`.
 
 ## Install
 
@@ -55,6 +54,8 @@ target_token_file = "/etc/raptord/token"
 | `[coredump] max_per_hour` | `5` | further crashes are dropped. Keep it below the server's `max_crashes_per_hour`; `0` turns the limit off |
 | `[heartbeat] interval_secs` | `3600` | time between [heartbeats](#heartbeats), at most `86400`; `0` turns them off. Each one is a write to flash, and raptor takes 200 an hour by default |
 | `[heartbeat.disks]` | none | mount points to report the used space of, as `name = "/path"` |
+| `[reboot] enabled` | `true` | report [why the device restarted](#reboots). Turn it off if a script of yours does that |
+| `[reboot] reason_file` | `reboot-reason` in `[spool] dir` | where the bootloader or an application leaves the [reason](#reason-file) |
 | `[spool] dir` | `/var/lib/raptord` | where reports wait. The unit's sandbox only allows writing below the default |
 | `[spool] max_bytes` | `104857600` (100 MiB) | space for all waiting reports |
 | `[spool] max_core_bytes` | `33554432` (32 MiB) | largest core, compressed; a larger one is left out of its report. Set it to the server's [`max_attachment_size`](configuration.md): raptor refuses the whole report over a larger core |
@@ -116,6 +117,126 @@ has `minidebuginfo`:
 ```bitbake
 PACKAGECONFIG:append:pn-systemd = " coredump elfutils"
 ```
+
+## Reboots
+
+Once per boot `raptord` works out why the device restarted and sends one report. It
+remembers the boot id, so a restart of the service sends nothing. The first match counts:
+
+| Found | Reason |
+|---|---|
+| a new record of a kernel panic in `/sys/fs/pstore`, or in `/var/lib/systemd/pstore`, where `systemd-pstore` moves it | `kernel_panic` |
+| one of raptor's reasons in the [reason file](#reason-file) | that one |
+| a hardware watchdog with "caused the last reset" (`0x20`) in its `bootstatus` in sysfs | `hardware_watchdog` |
+| the last boot ended in a shutdown, and the software version changed | `firmware_update`; [may also be a fallback](#failed-updates) |
+| the last boot ended in a shutdown | `software_reset`, also if it was a poweroff |
+| none of these | `unknown`, which usually means that power was lost |
+
+- **The first boot with `raptord` is not reported**, as there is nothing to compare
+  with. Panic records and a reason file that are already there count as old.
+- **Keep `[spool] dir` on a partition that all slots share.** Otherwise every update
+  looks like a first boot.
+- The report has the version that was running *before* the restart, so that a panic
+  counts against the release that had it, also after a fallback. For an update that is
+  the old version.
+- The `time` is when `raptord` started. Without an RTC that may be before the clock is
+  set.
+- Each panic record counts once, also if it is on one slot only and comes back with a
+  fallback. `raptord` remembers the last 1024, and all that are there. It tells them
+  apart by their content and never deletes any; without `systemd-pstore` they stay in
+  pstore until you do. Records of an oops or a shutdown, and compressed ones the kernel
+  could not unpack (`.enc.z`), don't count. The kernel's log is not uploaded.
+- A panic only leaves a record if the kernel has a pstore backend, such as `ramoops`.
+  Otherwise it is reported as the watchdog or `unknown`.
+- Some boards restart through their watchdog, and say after every reboot that it caused
+  the reset. Leave a [reason](#reason-file) before each planned reboot there, or turn
+  the reports off.
+- `raptord` has to be running when the shutdown starts, and systemd has to confirm the
+  shutdown within 5 seconds. Otherwise a clean reboot is `unknown`. Test VMs took 400 to
+  465 ms. If systemd hangs, `raptord` stops that much later; the last heartbeat is on
+  disk before.
+
+### Reason file
+
+For a bootloader or an application that knows better. It holds one of
+[raptor's reasons](ddi-api.md#reboot-reasons):
+
+```sh
+raptord reboot-reason over_temperature
+systemctl poweroff
+```
+
+It is about the next start only. `raptord` deletes it once the report is on disk, also
+if it found a panic instead. It ignores an unknown reason and logs it.
+
+A bootloader can write to its own partition, with `reason_file` set to that path. The
+unit's sandbox only allows deleting below `/var/lib/raptord`, so add a drop-in:
+
+```ini
+[Service]
+ReadWritePaths=/boot/firmware
+```
+
+Without it a file counts once, and then only again when its modification time or
+content changes.
+
+### Failed updates
+
+> **A bootloader that falls back to the old slot can look like `firmware_update` or
+> `software_reset`.** `raptord` never reports `firmware_update_failed` by itself.
+
+If the new image started `raptord`, the way back changes the version again. If it
+didn't, the version is the same as before. A version alone doesn't tell a fallback from
+a rollback you asked for, and neither updater says it reliably:
+
+- **SWUpdate**: the bootloader script, which is yours, sets `ustate` to `3`. SWUpdate
+  sets the same `3` when an installation fails without any reboot, and resets it once
+  the server knows.
+- **RAUC** has no flag for it. The other slot is `bad` after a fallback, but also after
+  an interrupted installation, `mark-bad` or `prevent-late-fallback`, and stays so.
+
+Only your integration knows. This works with both, if `/data` is shared by the slots:
+remember the slot an update was installed from, and if the next boot is in it again,
+the update failed.
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/raptor-fallback
+from=/data/updating-from
+running=$(findmnt -n -o SOURCE /)
+case "$1" in
+installed) # by the updater, after an installation
+    echo "$running" >"$from.new" && sync "$from.new" && mv "$from.new" "$from" && sync /data ;;
+good) # by your health check, once the new image is confirmed
+    rm -f "$from" ;;
+boot) # before raptord
+    [ "$(cat "$from" 2>/dev/null)" = "$running" ] || exit 0
+    raptord reboot-reason firmware_update_failed && rm "$from" ;;
+esac
+```
+
+```ini
+# /etc/systemd/system/raptor-fallback.service
+[Unit]
+RequiresMountsFor=/data
+Before=raptord.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/raptor-fallback boot
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run `raptor-fallback installed` after an installation: from `postupdatecmd` in
+`swupdate.cfg`, or the `post-install` handler in RAUC's `system.conf`. Run
+`raptor-fallback good` where you confirm the new image, such as next to
+`rauc status mark-good`. Where `findmnt` shows the same source for both slots, as with
+an overlay, use something else that tells them apart.
+
+A panic still comes first: if the new image panicked until the bootloader gave up, the
+report says `kernel_panic`.
 
 ## Heartbeats
 

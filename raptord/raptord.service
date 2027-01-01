@@ -2,6 +2,8 @@
 Description=raptor device agent
 Documentation=https://github.com/rosterloh/raptor
 # Not After=network-online.target: reports are spooled until there is a network.
+# It moves the record of a kernel panic, and may have to load a driver for it.
+After=systemd-pstore.service
 
 [Service]
 Type=notify
