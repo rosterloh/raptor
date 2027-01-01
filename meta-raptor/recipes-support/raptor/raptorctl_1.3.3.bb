@@ -4,7 +4,7 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=5b19af4f8139b925e017a94981e98902"
 
 SRC_URI = "git://github.com/rosterloh/raptor.git;protocol=https;branch=main;tag=v${PV}"
-SRCREV = "21f7a0977134df89415a75c99836f9d45de6cab7"
+SRCREV = "5598c7cd915ea3e51d891056fc19ccdb2f2451e0"
 
 inherit cargo cargo-update-recipe-crates
 
