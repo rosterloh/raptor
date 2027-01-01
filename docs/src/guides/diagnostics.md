@@ -6,7 +6,7 @@ it was running, and keeps them for as long as you allow. It is a raptor
 extension: hawkBit has nothing like it, and DDI clients are unaffected.
 
 raptor groups crashes that look the same and works out the
-[crash-free hours](#crash-free-hours) of each distribution set, in the console
+[crash-free hours](#crash-free-hours) of each distribution set and target, in the console
 and over the Management API. Symbolication is not there yet
 ([#188](https://github.com/rosterloh/raptor/issues/188)): you open cores in
 `gdb` yourself.
@@ -333,6 +333,8 @@ curl -u admin:pw 'localhost:8088/rest/v1/crashgroups?q=distributionSetId==7&sort
 
 `GET /rest/v1/distributionsets/{id}/health` and the set's page in the console
 show how long devices ran the set, and how much of that was crash-free.
+`GET /rest/v1/targets/{cid}/health` and the target's page show the same for one
+device on its **installed** set, so its counts start again when it changes set.
 `measuredHours` comes from devices that send [heartbeats](#send-heartbeats), and
 `estimatedHours` from when the others contact raptor. The console does not tell
 the two apart yet and calls it all estimated.
@@ -397,3 +399,7 @@ Where the estimate is off:
 | a report sent twice without a `report_id` | counted twice |
 
 Deleting a target takes its hours and crashes out of its sets' health.
+
+The target's health also has its latest reboot and the time of its latest crash,
+on any set. Those come from the reports, which go after `retention_days`; the
+counts stay. A device can have crashes and no latest one.

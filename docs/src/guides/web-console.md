@@ -87,7 +87,7 @@ The console surfaces the core read/observe workflow and common actions:
 - the actions feed,
 - [crash groups](diagnostics.md#crash-groups), a target's crashes and reboots, and the
   estimated [crash-free hours](diagnostics.md#crash-free-hours) of a distribution
-  set on its detail page; see [Diagnostics](#diagnostics),
+  set or a target on its detail page; see [Diagnostics](#diagnostics),
 - users (admins only).
 
 ### Live updates
@@ -142,8 +142,17 @@ moved but not cleared: `PUT /rest/v1/targets/{id}` reads an omitted `group` as
 
 ### Diagnostics
 
+The **Health** row at the top of a target's page shows its crash-free hours and
+crashes on the **installed** set, and its last reboot with the reason. A `0`
+after an update means no crash on the new set; the tile also says how long ago
+the device last crashed on any set. That part is missing once `retention_days`
+has deleted the report. `—` means nothing is counted or reported yet. The
+row is left out while raptor knows nothing about the device's health. As on a
+set's page, the hours are always [marked as
+estimated](diagnostics.md#crash-free-hours).
+
 The **Diagnostics** tab of a target lists its crashes and its reboots, and the
-page of a crash group its crashes. All refresh with the console's polling, as
+page of a crash group its crashes. All of this refreshes with the console's polling, as
 reports publish no live event.
 
 A crash shows its signal and the device's uptime at the crash. The `+` in front

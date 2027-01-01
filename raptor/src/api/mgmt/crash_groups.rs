@@ -142,7 +142,7 @@ async fn ds_health(
         .one(&st.db)
         .await?
         .ok_or(AppError::NotFound("distribution set"))?;
-    Ok(Json(ds_health_rest(&health::totals(&st, id).await?)))
+    Ok(Json(ds_health_rest(&health::totals(&st, id, None).await?)))
 }
 
 async fn find(st: &AppState, id: i64) -> Result<crash_group::Model, AppError> {

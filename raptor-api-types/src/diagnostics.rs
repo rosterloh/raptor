@@ -154,3 +154,29 @@ pub struct DsHealthRest {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub since: Option<i64>,
 }
+
+/// `GET /rest/v1/targets/{id}/health`: [`DsHealthRest`] for one target on the
+/// set it has installed, all zero without one, and its latest reports on any set.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetHealthRest {
+    pub crash_count: i64,
+    pub abnormal_reboots: i64,
+    pub operational_hours: f64,
+    pub measured_hours: f64,
+    pub estimated_hours: f64,
+    pub crash_free_hours: f64,
+    /// `None` until some uptime is recorded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub crash_free_percent: Option<f64>,
+    /// Start of the earliest time counted on this set, epoch millis.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub since: Option<i64>,
+    /// The last to arrive, by raptor's clock. Retention deletes reports, so
+    /// this and `last_crash_at` can be missing when the counts are not zero.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_reboot: Option<RebootReportRest>,
+    /// When raptor received the latest crash report, epoch millis.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_crash_at: Option<i64>,
+}

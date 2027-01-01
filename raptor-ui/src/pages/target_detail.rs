@@ -3,7 +3,9 @@ use crate::components::*;
 use crate::pages::{EntityTags, TagKind};
 use crate::{Route, api, logic};
 use dioxus::prelude::*;
-use raptor_api_types::{ActionRest, AutoConfirmState, DownloadEvent, DsRest, ProgressEvent};
+use raptor_api_types::{
+    ActionRest, AutoConfirmState, DownloadEvent, DsRest, ProgressEvent, TargetHealthRest,
+};
 use std::collections::HashMap;
 
 const ACTION_ROWS: u64 = 20;
@@ -31,7 +33,9 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
     let tags = use_resource(move || async move { api::target_tags(&cid()).await });
     let mut auto_confirm =
         use_resource(move || async move { api::auto_confirm_status(&cid()).await });
+    let mut health = use_resource(move || async move { api::target_health(&cid()).await });
     use_polling(actions);
+    use_polling(health);
 
     let mut history_tick = use_signal(|| 0u64);
     // Last-write-wins per key; in memory only, like the server's copy.
@@ -42,12 +46,15 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
             let idle = !target.pending()
                 && !assigned.pending()
                 && !installed.pending()
-                && !auto_confirm.pending();
+                && !auto_confirm.pending()
+                && !health.pending();
             if idle {
                 target.restart();
                 assigned.restart();
                 installed.restart();
                 auto_confirm.restart();
+                // Its counts are for the installed set.
+                health.restart();
             }
             idle
         }
@@ -198,6 +205,8 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                 }
             }
         }
+
+        HealthRow { res: health }
 
         SectionRule { label: "Detail" }
         div { class: "{PANEL} px-4 pb-4",
@@ -681,6 +690,56 @@ fn DsTile(label: String, res: Resource<api::ApiResult<Option<DsRest>>>) -> Eleme
                     }
                 },
             }
+        }
+    }
+}
+
+/// How the device does, left out while nothing is known. The hours are an
+/// estimate, and say so.
+#[component]
+fn HealthRow(res: Resource<api::ApiResult<TargetHealthRest>>) -> Element {
+    let now = now_ms();
+    rsx! {
+        match &*res.read_unchecked() {
+            Some(Ok(h)) if logic::has_health(h) => rsx! {
+                SectionRule { label: "Health" }
+                div { class: "grid grid-cols-1 gap-px border border-border-soft bg-border-soft sm:grid-cols-3",
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Crash-free hours on this set (estimated)" }
+                        p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent)} }
+                        p { class: FIGURE_NOTE, {logic::crash_free_note(h.crash_free_hours, h.operational_hours, h.since)} }
+                    }
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Crashes on this set" }
+                        p { class: FIGURE,
+                            if h.since.is_some() { "{h.crash_count}" } else { "—" }
+                        }
+                        p { class: FIGURE_NOTE, {logic::target_crashes_note(now, h)} }
+                    }
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Last reboot" }
+                        if let Some(r) = &h.last_reboot {
+                            p { class: FIGURE, title: "{logic::format_ts(r.created_at)}",
+                                {logic::relative_age(now, Some(r.created_at))}
+                            }
+                            div { class: "{FIGURE_NOTE} flex flex-wrap items-center gap-2",
+                                {logic::reboot_reason(&r.reason)}
+                                if r.abnormal {
+                                    StatusBadge { status: "abnormal" }
+                                }
+                            }
+                        } else {
+                            p { class: FIGURE, "—" }
+                            p { class: FIGURE_NOTE, "no reboot report" }
+                        }
+                    }
+                }
+            },
+            Some(Err(e)) => rsx! {
+                SectionRule { label: "Health" }
+                ErrorPane { message: e.to_string(), on_retry: move |_| res.restart() }
+            },
+            _ => rsx! {},
         }
     }
 }

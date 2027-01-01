@@ -229,7 +229,13 @@ async fn read_only_users_and_a_disabled_server_can_read() {
     let (app, st) = common::setup().await;
     common::insert_user(&st, "viewer", "read_only", "local").await;
     let ds = create_ds(&app, "a").await;
-    for uri in [GROUPS, &format!("/rest/v1/distributionsets/{ds}/health")] {
+    create_target(&app, "dev-1").await;
+    for uri in [
+        GROUPS,
+        &format!("/rest/v1/distributionsets/{ds}/health"),
+        "/rest/v1/targets/dev-1/health",
+        "/DEFAULT/rest/v1/targets/dev-1/health",
+    ] {
         let r = common::req_as("viewer", "GET", uri, None);
         assert_eq!(status(&app, r).await, StatusCode::OK, "{uri}");
         let r = axum::http::Request::get(uri)

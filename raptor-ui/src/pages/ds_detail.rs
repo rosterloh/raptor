@@ -120,9 +120,6 @@ pub fn DsDetail(id: i64) -> Element {
 #[component]
 fn HealthTiles(id: i64) -> Element {
     let mut health = use_resource(move || async move { api::ds_health(id).await });
-    const FIGURE: &str =
-        "font-display mt-1.5 text-[28px] leading-none font-bold tabular-nums text-foreground";
-    const NOTE: &str = "mt-1.5 font-mono text-[11px] text-muted-foreground";
     rsx! {
         match &*health.read_unchecked() {
             Some(Ok(h)) => rsx! {
@@ -130,17 +127,17 @@ fn HealthTiles(id: i64) -> Element {
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Crash-free hours (estimated)" }
                         p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent)} }
-                        p { class: NOTE, {logic::crash_free_note(h)} }
+                        p { class: FIGURE_NOTE, {logic::crash_free_note(h.crash_free_hours, h.operational_hours, h.since)} }
                     }
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Crashes" }
                         p { class: FIGURE, "{h.crash_count}" }
-                        p { class: NOTE, "{h.abnormal_reboots} abnormal reboots" }
+                        p { class: FIGURE_NOTE, "{h.abnormal_reboots} abnormal reboots" }
                     }
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Affected targets" }
                         p { class: FIGURE, "{h.affected_targets}" }
-                        p { class: NOTE,
+                        p { class: FIGURE_NOTE,
                             Link { to: Route::crash_groups_on(id), class: "hover:text-fg-dim hover:underline",
                                 "Crash groups on this set →"
                             }

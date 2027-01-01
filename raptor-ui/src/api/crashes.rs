@@ -1,4 +1,4 @@
-//! Crash and reboot reports, crash groups and distribution-set health.
+//! Crash and reboot reports, crash groups and the health of sets and targets.
 
 use raptor_api_types::*;
 
@@ -62,6 +62,10 @@ pub async fn crash_text(cid: &str, crash: i64, what: &str) -> ApiResult<String> 
     let path = crash_file_path(cid, crash, what);
     let resp = send(reqwest::Method::GET, &path, NO_BODY).await?;
     resp.text().await.map_err(net)
+}
+
+pub async fn target_health(cid: &str) -> ApiResult<TargetHealthRest> {
+    get_json(&format!("/rest/v1/targets/{}/health", urlencode(cid))).await
 }
 
 pub async fn ds_health(id: i64) -> ApiResult<DsHealthRest> {

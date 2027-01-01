@@ -262,6 +262,26 @@ pub fn ds_health_rest(t: &crate::domain::health::Totals) -> raptor_api_types::Ds
     }
 }
 
+pub fn target_health_rest(
+    t: &crate::domain::health::Totals,
+    last_reboot: Option<&crate::entity::reboot_report::Model>,
+    last_crash_at: Option<i64>,
+) -> raptor_api_types::TargetHealthRest {
+    let h = ds_health_rest(t);
+    raptor_api_types::TargetHealthRest {
+        crash_count: h.crash_count,
+        abnormal_reboots: h.abnormal_reboots,
+        operational_hours: h.operational_hours,
+        measured_hours: h.measured_hours,
+        estimated_hours: h.estimated_hours,
+        crash_free_hours: h.crash_free_hours,
+        crash_free_percent: h.crash_free_percent,
+        since: h.since,
+        last_reboot: last_reboot.map(reboot_report_rest),
+        last_crash_at,
+    }
+}
+
 pub fn heartbeat_rest(r: &crate::entity::heartbeat::Model) -> raptor_api_types::HeartbeatRest {
     raptor_api_types::HeartbeatRest {
         id: r.id,

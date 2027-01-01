@@ -1,14 +1,15 @@
 //! A target's crash and reboot reports and heartbeats
-//! (`/rest/v1/targets/{cid}/crashes`, `/reboots` and `/heartbeats`), a raptor
-//! extension. Served whether or not `[diagnostics]` is
+//! (`/rest/v1/targets/{cid}/crashes`, `/reboots` and `/heartbeats`) and its
+//! `/health`, raptor extensions. Served whether or not `[diagnostics]` is
 //! enabled, so reports stay readable after ingest is turned off.
 
 use super::MgmtBase;
-use super::mappers::{crash_report_rest, heartbeat_rest, reboot_report_rest};
+use super::mappers::{crash_report_rest, heartbeat_rest, reboot_report_rest, target_health_rest};
 use super::targets::find_by_cid;
 use crate::api::paging::{ListParams, Paged, apply_sort, page};
 use crate::auth::principal::Principal;
 use crate::domain::diagnostics::{COREDUMP, stacktrace_blob};
+use crate::domain::health;
 use crate::entity::{crash_report, heartbeat, reboot_report};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -19,8 +20,8 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::header;
 use axum::response::Response;
 use axum::routing::get;
-use raptor_api_types::{CrashReportRest, HeartbeatRest, RebootReportRest};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Select};
+use raptor_api_types::{CrashReportRest, HeartbeatRest, RebootReportRest, TargetHealthRest};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Select};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -36,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/rest/v1/targets/{cid}/crashes/{crash_id}/log", get(log))
         .route("/rest/v1/targets/{cid}/reboots", get(reboots))
         .route("/rest/v1/targets/{cid}/heartbeats", get(heartbeats))
+        .route("/rest/v1/targets/{cid}/health", get(target_health))
 }
 
 pub(super) fn crash_column(f: &str) -> Option<crash_report::Column> {
@@ -145,6 +147,38 @@ async fn heartbeats(
     Ok(Json(Paged::new(
         rows.iter().map(heartbeat_rest).collect(),
         total,
+    )))
+}
+
+async fn target_health(
+    State(st): State<AppState>,
+    Path(cid): Path<String>,
+) -> Result<Json<TargetHealthRest>, AppError> {
+    use crash_report::Column as C;
+    use reboot_report::Column as R;
+    let t = find_by_cid(&st.db, &cid).await?;
+    let totals = match t.installed_ds_id {
+        Some(ds) => health::totals(&st, ds, Some(t.id)).await?,
+        None => health::Totals::default(),
+    };
+    // By id, the order of arrival: a device's clock may be wrong.
+    let last_reboot = reboot_report::Entity::find()
+        .filter(R::TargetId.eq(t.id))
+        .order_by_desc(R::Id)
+        .one(&st.db)
+        .await?;
+    let last_crash_at = crash_report::Entity::find()
+        .select_only()
+        .column(C::CreatedAt)
+        .filter(C::TargetId.eq(t.id))
+        .order_by_desc(C::Id)
+        .into_tuple()
+        .one(&st.db)
+        .await?;
+    Ok(Json(target_health_rest(
+        &totals,
+        last_reboot.as_ref(),
+        last_crash_at,
     )))
 }
 
