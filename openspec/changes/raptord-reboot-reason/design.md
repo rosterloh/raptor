@@ -14,7 +14,11 @@
 - **A record is known by its CRC and length, not its name.** ramoops uses
   `dmesg-ramoops-0` each time, and `systemd-pstore` moves the file and overwrites the
   last one. pstore is looked at before the archive, so a record that is being moved is
-  not missed. Only the records still there are remembered.
+  not missed.
+- **Records stay remembered when they are gone.** The archive may be on the slot's
+  rootfs, and a fallback brings its old records back. Up to 1024 are remembered, as EFI
+  can write dozens for one panic. Over that the ones not seen for longest are dropped,
+  but none that is there now.
 - **Nothing in pstore is deleted.** Clearing it is the job of `systemd-pstore`, and
   `/sys` is read-only in the unit's sandbox.
 - **The boot id is the `report_id`.** The state is written before the report with what

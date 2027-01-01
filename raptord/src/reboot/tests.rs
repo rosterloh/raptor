@@ -245,6 +245,82 @@ fn a_panic_record_counts_once_wherever_it_is() {
 }
 
 #[test]
+fn a_panic_record_that_comes_back_does_not_count_again() {
+    for (reason, want) in [
+        (None, "unknown"),
+        (Some("firmware_update_failed"), "firmware_update_failed"),
+    ] {
+        let mut d = Device::new();
+        d.write(MOVED, PANIC);
+        assert_eq!(d.next(), "kernel_panic");
+        // Slot B has its own archive.
+        d.remove(MOVED);
+        d.write("version", "2.0");
+        assert_eq!(d.next(), "unknown");
+        assert_eq!(d.next(), "unknown");
+        // B fails, and the bootloader falls back to A.
+        d.write(MOVED, PANIC);
+        d.write("version", "1.0");
+        if let Some(reason) = reason {
+            d.write(REASON, reason);
+        }
+        assert_eq!(d.next(), want);
+        d.write(PSTORE, &PANIC.replace("12.3", "99.9"));
+        assert_eq!(d.next(), "kernel_panic");
+    }
+}
+
+#[test]
+fn the_panic_records_seen_last_are_remembered() {
+    let mut d = Device::new();
+    let archive = "var/lib/systemd/pstore/1700000";
+    let fill = |d: &Device, records| {
+        for n in 0..records {
+            d.write(&format!("{archive}/dmesg-{n}"), &format!("Panic#1 Part{n}"));
+        }
+    };
+    let used = |d: &Device| d.start("").load().unwrap().used.len();
+    let newer = PANIC.replace("12.3", "99.9");
+    for panic in [PANIC, &newer] {
+        d.write(PSTORE, panic);
+        assert_eq!(d.next(), "kernel_panic");
+        d.remove(PSTORE);
+    }
+    // Leaves room for one of the two.
+    fill(&d, MAX_USED - 1);
+    assert_eq!(d.next(), "kernel_panic");
+    assert_eq!(used(&d), MAX_USED);
+    d.write(PSTORE, &newer);
+    assert_eq!(d.next(), "unknown");
+    d.write(PSTORE, PANIC);
+    assert_eq!(d.next(), "kernel_panic");
+
+    // Those that are there are never dropped.
+    fill(&d, MAX_USED + 10);
+    assert_eq!(d.next(), "kernel_panic");
+    assert_eq!(used(&d), MAX_USED + 11);
+    assert_eq!(d.next(), "unknown");
+    fs::remove_dir_all(d.dir.path().join(archive)).unwrap();
+    assert_eq!(d.next(), "unknown");
+    assert_eq!(used(&d), MAX_USED);
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_uses_up_nothing() {
+    let mut d = Device::new();
+    d.write(MOVED, PANIC);
+    assert_eq!(d.next(), "kernel_panic");
+    let archive = d.dir.path().join("var/lib/systemd/pstore");
+    let aside = d.dir.path().join("aside");
+    fs::rename(&archive, &aside).unwrap();
+    fs::write(&archive, "not a directory").unwrap();
+    assert_eq!(d.next(), "unknown");
+    fs::remove_file(&archive).unwrap();
+    fs::rename(&aside, &archive).unwrap();
+    assert_eq!(d.next(), "unknown");
+}
+
+#[test]
 fn only_a_panic_is_a_panic() {
     let mut d = Device::new();
     d.write(PSTORE, "Oops#1 Part1\nPanic#1 Part1\n");

@@ -141,10 +141,11 @@ remembers the boot id, so a restart of the service sends nothing. The first matc
   the old version.
 - The `time` is when `raptord` started. Without an RTC that may be before the clock is
   set.
-- Each panic record counts once. `raptord` tells them apart by their content and never
-  deletes any; without `systemd-pstore` they stay in pstore until you do. Records of
-  an oops or a shutdown, and compressed ones the kernel could not unpack (`.enc.z`),
-  don't count. The kernel's log is not uploaded.
+- Each panic record counts once, also if it is on one slot only and comes back with a
+  fallback. `raptord` remembers the last 1024, and all that are there. It tells them
+  apart by their content and never deletes any; without `systemd-pstore` they stay in
+  pstore until you do. Records of an oops or a shutdown, and compressed ones the kernel
+  could not unpack (`.enc.z`), don't count. The kernel's log is not uploaded.
 - A panic only leaves a record if the kernel has a pstore backend, such as `ramoops`.
   Otherwise it is reported as the watchdog or `unknown`.
 - Some boards restart through their watchdog, and say after every reboot that it caused

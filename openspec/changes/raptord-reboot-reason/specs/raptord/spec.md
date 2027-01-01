@@ -25,7 +25,7 @@ The reason SHALL be the first that matches: `kernel_panic` for a new panic recor
 - **THEN** the reason is `kernel_panic`, and the next boot uses none of them again
 
 ### Requirement: Evidence is used once
-A panic record SHALL count once, also after it was moved, and another record with the same name SHALL count again. The reason file SHALL count for one start. Neither SHALL be deleted or marked as used before the report is safely spooled, and `raptord` SHALL NOT delete panic records.
+A panic record SHALL count once, also after it was moved or was gone for some boots, and another record with the same name SHALL count again. The reason file SHALL count for one start. Neither SHALL be deleted or marked as used before the report is safely spooled, and `raptord` SHALL NOT delete panic records. `raptord` SHALL remember the 1024 panic records it saw last, and all that are there now.
 
 #### Scenario: Full spool
 - **WHEN** the report can't be spooled and `raptord` is started again with room
@@ -34,6 +34,10 @@ A panic record SHALL count once, also after it was moved, and another record wit
 #### Scenario: Reused name
 - **WHEN** a device panics twice and both records are named `dmesg-ramoops-0`
 - **THEN** both restarts are reported as `kernel_panic`
+
+#### Scenario: Fallback to a slot with an old record
+- **WHEN** a panic was reported on slot A, the device updates to slot B, whose archive is empty, and falls back to A
+- **THEN** the old record on A does not count again
 
 ### Requirement: Clean shutdown
 `raptord` SHALL remember a clean shutdown only if systemd says that the system is shutting down when `raptord` is stopped.

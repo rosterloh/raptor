@@ -19,6 +19,9 @@ use tokio::process::Command;
 const FILE: &str = "reboot.toml";
 /// Longer than any reason, and enough of a panic record to know it.
 const HEAD: u64 = 64;
+/// How many panic records are remembered. EFI can write dozens for one panic. Beyond
+/// this, old ones that were out of sight, such as on the other slot, can count again.
+const MAX_USED: usize = 1024;
 /// `linux/watchdog.h`: the watchdog caused the last reset.
 const WDIOF_CARDRESET: u32 = 0x20;
 /// During a shutdown VMs took up to 465 ms to answer. A later answer is lost, and the
@@ -60,9 +63,11 @@ struct State {
     software_version: Option<String>,
     /// That boot ended in a shutdown.
     clean: bool,
-    /// The [`key`]s of the panic records that were there, and of a reason file that
-    /// couldn't be deleted.
-    used: BTreeSet<String>,
+    /// The [`key`]s of panic records, the last seen at the end. Also of those that are
+    /// gone: they come back if the device falls back to the slot that has them.
+    used: Vec<String>,
+    /// The key of a reason file that couldn't be deleted.
+    used_reason: Option<String>,
     /// Replaces all this once the report of its boot is in the spool.
     next: Option<Box<State>>,
 }
@@ -132,23 +137,27 @@ impl Reboot {
             return self.save(&last);
         }
 
-        let mut used = BTreeSet::new();
+        let mut found = BTreeSet::new();
         // In this order, or one that is moved meanwhile is missed.
         for dir in ["sys/fs/pstore", "var/lib/systemd/pstore"] {
             let dir = self.root.join(dir);
-            if let Err(e) = panics(&dir, &mut used) {
+            if let Err(e) = panics(&dir, &mut found) {
                 eprintln!("<4>looking for kernel panics in {}: {e}", dir.display());
-                // They may still be there.
-                used.extend(last.used.iter().cloned());
             }
         }
-        let panicked = used.iter().any(|key| !last.used.contains(key));
-        let left = self.left_reason(&last.used).unwrap_or_else(|e| {
-            eprintln!("<4>reading {}: {e}", self.reason_file.display());
-            None
-        });
+        let panicked = found.iter().any(|key| !last.used.contains(key));
+        let mut used = last.used.clone();
+        used.retain(|key| !found.contains(key));
+        let room = MAX_USED.saturating_sub(found.len());
+        used.drain(..used.len().saturating_sub(room));
+        used.extend(found);
+        let left = self
+            .left_reason(last.used_reason.as_deref())
+            .unwrap_or_else(|e| {
+                eprintln!("<4>reading {}: {e}", self.reason_file.display());
+                None
+            });
         let (left_key, left) = left.unzip();
-        used.extend(left_key.clone());
 
         let software_version = software_version(self.version_file.as_deref());
         let reason = if panicked {
@@ -169,6 +178,7 @@ impl Reboot {
             boot_id: self.boot_id.clone(),
             software_version,
             used,
+            used_reason: left_key.clone(),
             ..State::default()
         };
         // At the very first start there is nothing to compare with.
@@ -189,10 +199,10 @@ impl Reboot {
             next = *last.next.take().expect("set above");
             eprintln!("<6>the device restarted: {reason}");
         }
-        if let Some(key) = left_key {
+        if left_key.is_some() {
             match self.delete_reason() {
                 // The next one may look the same, if the clock is not set.
-                Ok(()) => _ = next.used.remove(&key),
+                Ok(()) => next.used_reason = None,
                 Err(e) => eprintln!("<4>deleting {}: {e}", self.reason_file.display()),
             }
         }
@@ -236,7 +246,7 @@ impl Reboot {
     /// of the file.
     fn left_reason(
         &self,
-        used: &BTreeSet<String>,
+        used: Option<&str>,
     ) -> io::Result<Option<(String, Option<&'static str>)>> {
         let file = match File::open(&self.reason_file) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -251,7 +261,7 @@ impl Reboot {
         let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
         let reason = REASONS.into_iter().find(|r| *r == text);
         let path = self.reason_file.display();
-        if used.contains(&key) {
+        if used == Some(key.as_str()) {
             eprintln!("<4>{path} is from an earlier boot and is ignored");
             return Ok(Some((key, None)));
         }
