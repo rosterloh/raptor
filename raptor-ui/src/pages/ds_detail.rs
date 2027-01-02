@@ -116,7 +116,8 @@ pub fn DsDetail(id: i64) -> Element {
     }
 }
 
-/// How the set does in the field. The hours are an estimate, and say so.
+/// How the set does in the field. The hours are an estimate unless heartbeats
+/// measured them, and say which.
 #[component]
 fn HealthTiles(id: i64) -> Element {
     let mut health = use_resource(move || async move { api::ds_health(id).await });
@@ -125,9 +126,15 @@ fn HealthTiles(id: i64) -> Element {
             Some(Ok(h)) => rsx! {
                 div { class: "grid grid-cols-1 gap-px border border-border-soft bg-border-soft sm:grid-cols-3",
                     div { class: "tick-scale relative bg-card p-4",
-                        p { class: "mono-label text-muted-foreground", "Crash-free hours (estimated)" }
-                        p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent)} }
-                        p { class: FIGURE_NOTE, {logic::crash_free_note(h.crash_free_hours, h.operational_hours, h.since)} }
+                        p { class: "mono-label text-muted-foreground",
+                            if h.estimated_hours > 0.0 {
+                                "Crash-free hours (estimated)"
+                            } else {
+                                "Crash-free hours"
+                            }
+                        }
+                        p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent, h.estimated_hours > 0.0)} }
+                        p { class: FIGURE_NOTE, {logic::crash_free_note(h.crash_free_hours, h.measured_hours, h.estimated_hours, h.since)} }
                     }
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Crashes" }

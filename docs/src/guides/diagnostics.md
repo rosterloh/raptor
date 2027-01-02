@@ -271,6 +271,10 @@ The metrics are yours to choose. Read them back, newest first:
 curl -u admin:pw localhost:8088/rest/v1/targets/device-42/heartbeats
 ```
 
+The target's page shows them: the [Health](../guides/web-console.md#diagnostics)
+row's uptime tile counts from the newest heartbeat, and the Diagnostics tab has
+a tile per metric with its latest value and history line.
+
 ## Retry safely
 
 A script or agent that keeps reports until raptor has them should:
@@ -340,8 +344,9 @@ show how long devices ran the set, and how much of that was crash-free.
 `GET /rest/v1/targets/{cid}/health` and the target's page show the same for one
 device on its **installed** set, so its counts start again when it changes set.
 `measuredHours` comes from devices that send [heartbeats](#send-heartbeats), and
-`estimatedHours` from when the others contact raptor. The console does not tell
-the two apart yet and calls it all estimated.
+`estimatedHours` from when the others contact raptor. The console tells the two
+apart: the tile is labelled `(estimated)` and the percentage carries `~` only
+while some hours are estimated, and its note says how many are measured.
 
 ### Measured
 
