@@ -47,6 +47,17 @@ pub async fn target_reboots(
     get_json(&list_path(&path, offset, limit, None)).await
 }
 
+/// A target's heartbeats, the last to arrive first. Served whether or not
+/// `[diagnostics]` is enabled; a target that never sent one gets an empty page.
+pub async fn target_heartbeats(
+    cid: &str,
+    offset: u64,
+    limit: u64,
+) -> ApiResult<PagedList<HeartbeatRest>> {
+    let path = format!("/rest/v1/targets/{}/heartbeats", urlencode(cid));
+    get_json(&list_path(&path, offset, limit, None)).await
+}
+
 /// A crash's `attachment`, `stacktrace` or `log`.
 fn crash_file_path(cid: &str, crash: i64, what: &str) -> String {
     format!("/rest/v1/targets/{}/crashes/{crash}/{what}", urlencode(cid))

@@ -4,7 +4,8 @@ use crate::pages::{EntityTags, TagKind};
 use crate::{Route, api, logic};
 use dioxus::prelude::*;
 use raptor_api_types::{
-    ActionRest, AutoConfirmState, DownloadEvent, DsRest, ProgressEvent, TargetHealthRest,
+    ActionRest, AutoConfirmState, DownloadEvent, DsRest, HeartbeatRest, PagedList, ProgressEvent,
+    TargetHealthRest,
 };
 use std::collections::HashMap;
 
@@ -34,8 +35,12 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
     let mut auto_confirm =
         use_resource(move || async move { api::auto_confirm_status(&cid()).await });
     let mut health = use_resource(move || async move { api::target_health(&cid()).await });
+    // The newest heartbeat, for the uptime tile; the Diagnostics tab fetches
+    // its own history.
+    let heartbeat = use_resource(move || async move { api::target_heartbeats(&cid(), 0, 1).await });
     use_polling(actions);
     use_polling(health);
+    use_polling(heartbeat);
 
     let mut history_tick = use_signal(|| 0u64);
     // Last-write-wins per key; in memory only, like the server's copy.
@@ -206,7 +211,7 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
             }
         }
 
-        HealthRow { res: health }
+        HealthRow { res: health, heartbeat }
 
         SectionRule { label: "Detail" }
         div { class: "{PANEL} px-4 pb-4",
@@ -392,6 +397,8 @@ pub fn TargetDetail(cid: ReadSignal<String>) -> Element {
                     CrashTable { of: CrashesOf::Target(cid()) }
                     SectionRule { label: "Reboots" }
                     RebootTable { cid }
+                    SectionRule { label: "Heartbeats" }
+                    HeartbeatPanel { cid }
                 }
             }
         }
@@ -697,17 +704,35 @@ fn DsTile(label: String, res: Resource<api::ApiResult<Option<DsRest>>>) -> Eleme
 /// How the device does, left out while nothing is known. The hours are an
 /// estimate, and say so.
 #[component]
-fn HealthRow(res: Resource<api::ApiResult<TargetHealthRest>>) -> Element {
+fn HealthRow(
+    res: Resource<api::ApiResult<TargetHealthRest>>,
+    heartbeat: Resource<api::ApiResult<PagedList<HeartbeatRest>>>,
+) -> Element {
     let now = now_ms();
+    let latest = match &*heartbeat.read_unchecked() {
+        Some(Ok(page)) => page.content.first().cloned(),
+        _ => None,
+    };
     rsx! {
         match &*res.read_unchecked() {
             Some(Ok(h)) if logic::has_health(h) => rsx! {
                 SectionRule { label: "Health" }
-                div { class: "grid grid-cols-1 gap-px border border-border-soft bg-border-soft sm:grid-cols-3",
+                div { class: "grid grid-cols-1 gap-px border border-border-soft bg-border-soft sm:grid-cols-2 lg:grid-cols-4",
                     div { class: "tick-scale relative bg-card p-4",
-                        p { class: "mono-label text-muted-foreground", "Crash-free hours on this set (estimated)" }
-                        p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent)} }
-                        p { class: FIGURE_NOTE, {logic::crash_free_note(h.crash_free_hours, h.operational_hours, h.since)} }
+                        p { class: "mono-label text-muted-foreground",
+                            if h.estimated_hours > 0.0 {
+                                "Crash-free hours on this set (estimated)"
+                            } else {
+                                "Crash-free hours on this set"
+                            }
+                        }
+                        p { class: FIGURE, {logic::crash_free_label(h.crash_free_percent, h.estimated_hours > 0.0)} }
+                        p { class: FIGURE_NOTE, {logic::crash_free_note(h.crash_free_hours, h.measured_hours, h.estimated_hours, h.since)} }
+                    }
+                    div { class: "tick-scale relative bg-card p-4",
+                        p { class: "mono-label text-muted-foreground", "Uptime" }
+                        p { class: FIGURE, {logic::uptime_label(now, latest.as_ref(), h.last_reboot.as_ref())} }
+                        p { class: FIGURE_NOTE, {logic::uptime_note(now, latest.as_ref(), h.last_reboot.as_ref())} }
                     }
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Crashes on this set" }

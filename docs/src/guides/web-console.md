@@ -85,9 +85,9 @@ The console surfaces the core read/observe workflow and common actions:
   an [MCUboot image](modules-artifacts.md#mcuboot-images-signing-key-and-version),
 - rollouts and rollout detail,
 - the actions feed,
-- [crash groups](diagnostics.md#crash-groups), a target's crashes and reboots, and the
-  estimated [crash-free hours](diagnostics.md#crash-free-hours) of a distribution
-  set or a target on its detail page; see [Diagnostics](#diagnostics),
+- [crash groups](diagnostics.md#crash-groups), a target's crashes, reboots and
+  heartbeats, and the [crash-free hours](diagnostics.md#crash-free-hours) of a
+  distribution set or a target on its detail page; see [Diagnostics](#diagnostics),
 - users (admins only).
 
 ### Live updates
@@ -143,16 +143,24 @@ moved but not cleared: `PUT /rest/v1/targets/{id}` reads an omitted `group` as
 ### Diagnostics
 
 The **Health** row at the top of a target's page shows its crash-free hours and
-crashes on the **installed** set, and its last reboot with the reason. A `0`
-after an update means no crash on the new set; the tile also says how long ago
-the device last crashed on any set. That part is missing once `retention_days`
-has deleted the report. `—` means nothing is counted or reported yet. The
-row is left out while raptor knows nothing about the device's health. As on a
-set's page, the hours are always [marked as
-estimated](diagnostics.md#crash-free-hours).
+crashes on the **installed** set, its uptime, and its last reboot with the
+reason. The uptime tile counts from the newest [heartbeat](diagnostics.md#send-heartbeats):
+`up …` while the device beats, `last seen up …` once it has gone quiet, and
+`was up …` while that heartbeat is from before the last reported reboot, with
+the heartbeat's age under each. A `0` after an update means no crash on the new
+set; the crash tile also says how long ago the device last crashed on any set.
+That part is missing once `retention_days` has deleted the report. `—` means
+nothing is counted or reported yet. The row is left out while raptor knows
+nothing about the device's health. As on a set's page, the hours are
+[marked as estimated](diagnostics.md#crash-free-hours) only while some of them
+are estimated; the note under the tile says how many are measured.
 
-The **Diagnostics** tab of a target lists its crashes and its reboots, and the
-page of a crash group its crashes. All of this refreshes with the console's polling, as
+The **Diagnostics** tab of a target lists its crashes, its reboots and its
+heartbeats, and the page of a crash group its crashes. Under **Heartbeats**,
+each metric the device sent has a tile with its latest value and a small
+history line that breaks where the metric is missing or no heartbeat covers the
+time; below, the recent heartbeats, newest first, with the device's time, its
+uptime, the interval, the version and the crash count. All of this refreshes with the console's polling, as
 reports publish no live event.
 
 A crash shows its signal and the device's uptime at the crash. The `+` in front
