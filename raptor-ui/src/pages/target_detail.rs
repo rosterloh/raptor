@@ -731,8 +731,8 @@ fn HealthRow(
                     }
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Uptime" }
-                        p { class: FIGURE, {logic::uptime_label(now, latest.as_ref())} }
-                        p { class: FIGURE_NOTE, {logic::uptime_note(now, latest.as_ref())} }
+                        p { class: FIGURE, {logic::uptime_label(now, latest.as_ref(), h.last_reboot.as_ref())} }
+                        p { class: FIGURE_NOTE, {logic::uptime_note(now, latest.as_ref(), h.last_reboot.as_ref())} }
                     }
                     div { class: "tick-scale relative bg-card p-4",
                         p { class: "mono-label text-muted-foreground", "Crashes on this set" }

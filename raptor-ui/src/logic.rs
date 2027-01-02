@@ -197,11 +197,26 @@ pub fn target_crashes_note(now_ms: i64, h: &raptor_api_types::TargetHealthRest) 
 /// and says so through its heartbeats' age.
 const UPTIME_STALE_MS: i64 = 3 * 60 * 60 * 1000;
 
+/// Whether a heartbeat is known to be from a boot that has ended: raptord
+/// sends the one it wrote at shutdown after the next boot, just before that
+/// boot's reboot report. Another boot's report that came before the heartbeat
+/// says nothing, as the heartbeat's own boot may not have been reported.
+fn from_earlier_boot(
+    hb: &raptor_api_types::HeartbeatRest,
+    last_reboot: Option<&raptor_api_types::RebootReportRest>,
+) -> bool {
+    last_reboot.is_some_and(|r| r.boot_id != hb.boot_id && r.created_at >= hb.created_at)
+}
+
 /// The uptime figure: the device's time since boot, extrapolated from the
 /// newest heartbeat while it is fresh, and frozen at the newest one —
-/// `last seen up …` — once the device has gone quiet. `—` without a heartbeat
-/// carrying an uptime.
-pub fn uptime_label(now_ms: i64, latest: Option<&raptor_api_types::HeartbeatRest>) -> String {
+/// `last seen up …` — once the device has gone quiet, or `was up …` if it has
+/// rebooted since. `—` without a heartbeat carrying an uptime.
+pub fn uptime_label(
+    now_ms: i64,
+    latest: Option<&raptor_api_types::HeartbeatRest>,
+    last_reboot: Option<&raptor_api_types::RebootReportRest>,
+) -> String {
     let Some(hb) = latest else {
         return "—".into();
     };
@@ -209,22 +224,30 @@ pub fn uptime_label(now_ms: i64, latest: Option<&raptor_api_types::HeartbeatRest
         return "—".into();
     };
     let age = (now_ms - hb.created_at).max(0);
-    if age > UPTIME_STALE_MS {
+    if from_earlier_boot(hb, last_reboot) {
+        format!("was up {}", format_duration(uptime_ms))
+    } else if age > UPTIME_STALE_MS {
         format!("last seen up {}", format_duration(uptime_ms))
     } else {
         format!("up {}", format_duration(uptime_ms + age))
     }
 }
 
-/// The line under the uptime figure: how old the newest heartbeat is, or that
-/// the device has never sent one.
-pub fn uptime_note(now_ms: i64, latest: Option<&raptor_api_types::HeartbeatRest>) -> String {
-    match latest {
-        None => "no heartbeats".into(),
-        Some(hb) => format!(
-            "heartbeat {} ago",
-            relative_age(now_ms, Some(hb.created_at))
-        ),
+/// The line under the uptime figure: how old the newest heartbeat is and
+/// whether the device has rebooted since, or that it has never sent one.
+pub fn uptime_note(
+    now_ms: i64,
+    latest: Option<&raptor_api_types::HeartbeatRest>,
+    last_reboot: Option<&raptor_api_types::RebootReportRest>,
+) -> String {
+    let Some(hb) = latest else {
+        return "no heartbeats".into();
+    };
+    let age = relative_age(now_ms, Some(hb.created_at));
+    if from_earlier_boot(hb, last_reboot) {
+        format!("before the last reboot · heartbeat {age} ago")
+    } else {
+        format!("heartbeat {age} ago")
     }
 }
 
@@ -251,16 +274,19 @@ pub fn metric_value(name: &str, value: f64) -> String {
         format!("{value:.1}%")
     } else if name.ends_with("_c") {
         format!("{value:.1} °C")
-    } else if value.fract() == 0.0 {
-        format!("{value:.0}")
     } else {
-        format!("{value:.1}")
+        value.to_string()
     }
 }
 
+/// How far apart two heartbeats' intervals may be and still join: they don't
+/// meet exactly, and raptor allows as much when it counts them.
+const HEARTBEAT_GAP_MS: i64 = 5 * 60 * 1000;
+
 /// One metric's history across heartbeats as runs of the beats that carry it,
-/// oldest first. A beat without the metric ends a run: a gap is missing data —
-/// the history line breaks there, never drawn at zero and never joined across.
+/// oldest first. A beat without the metric ends a run, and so does time no
+/// beat covers: a gap is missing data — the history line breaks there, never
+/// drawn at zero and never joined across.
 pub fn metric_history(
     heartbeats: &[raptor_api_types::HeartbeatRest],
     name: &str,
@@ -271,7 +297,12 @@ pub fn metric_history(
     beats.sort_by_key(|hb| hb.time);
     let mut runs: Vec<Vec<(i64, f64)>> = Vec::new();
     let mut open: Option<Vec<(i64, f64)>> = None;
+    let mut covered_to = 0;
     for hb in beats {
+        if hb.time - hb.duration_ms - covered_to > HEARTBEAT_GAP_MS {
+            runs.extend(open.take());
+        }
+        covered_to = hb.time;
         match hb.metrics.get(name) {
             Some(value) => open.get_or_insert_with(Vec::new).push((hb.time, *value)),
             None => {
@@ -1157,15 +1188,50 @@ mod tests {
         // Booted 3d 4h ago; the newest beat is 2m old, so the device counts
         // as up and the figure runs.
         let fresh = beat(0, 600_000, Some(273_600_000), &[]);
-        assert_eq!(uptime_label(720_000, Some(&fresh)), "up 3d 4h");
+        assert_eq!(uptime_label(720_000, Some(&fresh), None), "up 3d 4h");
         // The same beat 4h old: the device has gone quiet, the figure freezes.
         let stale = beat(0, 600_000, Some(273_600_000), &[]);
-        assert_eq!(uptime_label(15_000_000, Some(&stale)), "last seen up 3d 4h");
+        assert_eq!(
+            uptime_label(15_000_000, Some(&stale), None),
+            "last seen up 3d 4h"
+        );
         // No heartbeat, or none carrying an uptime: nothing to say.
-        assert_eq!(uptime_label(0, None), "—");
-        assert_eq!(uptime_label(0, Some(&beat(0, 0, None, &[]))), "—");
-        assert_eq!(uptime_note(720_000, None), "no heartbeats");
-        assert_eq!(uptime_note(720_000, Some(&fresh)), "heartbeat 2m ago");
+        assert_eq!(uptime_label(0, None, None), "—");
+        assert_eq!(uptime_label(0, Some(&beat(0, 0, None, &[])), None), "—");
+        assert_eq!(uptime_note(720_000, None, None), "no heartbeats");
+        assert_eq!(uptime_note(720_000, Some(&fresh), None), "heartbeat 2m ago");
+    }
+
+    #[test]
+    fn uptime_of_an_earlier_boot_does_not_run() {
+        let reboot = |boot_id: &str, created_at| raptor_api_types::RebootReportRest {
+            id: 0,
+            reason: "reboot".into(),
+            abnormal: false,
+            boot_id: boot_id.into(),
+            time: 0,
+            software_version: None,
+            created_at,
+        };
+        let mut hb = beat(0, 600_000, Some(273_600_000), &[]);
+        hb.boot_id = "b".into();
+        let label = |now, r| uptime_label(now, Some(&hb), Some(&r));
+        let note = |r| uptime_note(720_000, Some(&hb), Some(&r));
+
+        // Sent after the next boot, just before that boot's report.
+        assert_eq!(label(720_000, reboot("c", 601_000)), "was up 3d 4h");
+        assert_eq!(label(720_000, reboot("c", 600_000)), "was up 3d 4h");
+        assert_eq!(label(15_000_000, reboot("c", 601_000)), "was up 3d 4h");
+        assert_eq!(
+            note(reboot("c", 601_000)),
+            "before the last reboot · heartbeat 2m ago"
+        );
+        // From the reported boot, whichever arrived first.
+        assert_eq!(label(720_000, reboot("b", 1_000)), "up 3d 4h");
+        assert_eq!(label(720_000, reboot("b", 601_000)), "up 3d 4h");
+        // An old report; the heartbeat's own boot was never reported.
+        assert_eq!(label(720_000, reboot("a", 1_000)), "up 3d 4h");
+        assert_eq!(note(reboot("a", 1_000)), "heartbeat 2m ago");
     }
 
     #[test]
@@ -1208,11 +1274,45 @@ mod tests {
     }
 
     #[test]
+    fn metric_history_breaks_where_no_beat_covers() {
+        const HOUR: i64 = 3_600_000;
+        let hourly = |time, value| {
+            let mut hb = beat(time, 0, None, &[("m", value)]);
+            hb.duration_ms = HOUR;
+            hb
+        };
+        // Intervals that don't quite meet still join.
+        let late = 2 * HOUR + HEARTBEAT_GAP_MS;
+        let contiguous = [hourly(late, 2.0), hourly(HOUR, 1.0)];
+        assert_eq!(
+            metric_history(&contiguous, "m"),
+            vec![vec![(HOUR, 1.0), (late, 2.0)]]
+        );
+        // Off for two days.
+        let back = 50 * HOUR;
+        let outage = [
+            hourly(back + HOUR, 4.0),
+            hourly(back, 3.0),
+            hourly(2 * HOUR, 2.0),
+            hourly(HOUR, 1.0),
+        ];
+        assert_eq!(
+            metric_history(&outage, "m"),
+            vec![
+                vec![(HOUR, 1.0), (2 * HOUR, 2.0)],
+                vec![(back, 3.0), (back + HOUR, 4.0)]
+            ]
+        );
+    }
+
+    #[test]
     fn metric_units_only_for_documented_names() {
         assert_eq!(metric_value("cpu_used_pct", 42.34), "42.3%");
         assert_eq!(metric_value("temperature_max_c", 55.0), "55.0 °C");
         assert_eq!(metric_value("failed_units", 3.0), "3");
         assert_eq!(metric_value("queue_depth", 2.5), "2.5");
+        assert_eq!(metric_value("error_rate", 0.04), "0.04");
+        assert_eq!(metric_value("supply_volts", 3.72), "3.72");
     }
 
     #[test]
